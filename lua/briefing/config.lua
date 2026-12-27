@@ -38,7 +38,7 @@ local M = {}
 --- Options for the terminal adapter (the default): paste the resolved
 --- prompt into a plain terminal running your agent.
 ---@class briefing.TerminalAdapterConfig
----@field command? string|string[]  agent command (e.g. "opencode", "claude", { "codex" }); recognises its terminal job/tmux pane, and is spawned in a split when neither is found
+---@field command? string|string[]  agent command (e.g. "opencode", "claude", { "codex" }); recognises its terminal job/tmux pane (matched by command, title, and pane process tree), and is spawned in a split when neither is found; without it, tmux discovery accepts a single known-agent pane
 ---@field pane? string  explicit tmux pane target (e.g. "%3", "{next}"); takes precedence over job discovery
 ---@field submit? boolean  send Enter after pasting (default true); false leaves the prompt staged in the agent input
 ---@field spawn_delay? integer  milliseconds to wait for a spawned agent TUI to start before pasting (default 1000)
@@ -95,10 +95,15 @@ local defaults = {
       --- Agent command, e.g. "opencode", "claude", or { "codex" }.
       --- Recognises its already-running terminal job / tmux pane, and is
       --- spawned in a split when neither is found. Tmux pane matching uses
-      --- the pane's current command, falling back to its title (node-based
-      --- installs of e.g. claude report `node` as the command).
-      --- Default (nil): any single terminal job qualifies; spawn and tmux
-      --- discovery are disabled.
+      --- the pane's current command and title, plus the process tree under
+      --- the pane, so node-based and wrapper launches (`node …/cli.js`,
+      --- `mise exec opencode`) also match. Any tmux window or session on
+      --- the server qualifies, also when Neovim runs outside tmux. When
+      --- several panes match, the one in the current buffer's directory
+      --- wins; otherwise a picker asks which pane to use.
+      --- Default (nil): any single terminal job qualifies; tmux discovery
+      --- then only accepts a pane running a known agent (opencode, claude,
+      --- codex, aider, gemini, goose), and spawn is disabled.
       ---@type string|string[]?
       command = nil,
 

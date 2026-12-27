@@ -1,6 +1,7 @@
 local M = {}
 
 local dlog = require("briefing.log").dlog
+local tmux = require("briefing.adapter.terminal.tmux")
 
 --- Normalise the configured command into termopen argv and a plain name
 --- (used to recognise an already-running agent terminal/pane).
@@ -85,94 +86,23 @@ local function find_job(name)
   return only and only.job or nil
 end
 
----@param args string[]
----@param stdin? string
----@return table|nil completed, boolean ok
-local function tmux_run(args, stdin)
-  local ok, obj = pcall(vim.system, args, { text = true, stdin = stdin })
-  if not ok then
-    return nil, false
-  end
-  ---@cast obj briefing.SystemObj
-  local completed = obj:wait(10000)
-  if not completed or completed.code ~= 0 then
-    return completed, false
-  end
-  return completed, true
-end
-
----@param completed table|nil
+--- Directory the prompt is about: the previous window's file directory,
+--- else Neovim's working directory. Used to prefer the agent pane
+--- running in the same project when several panes match.
+---@param prev_winid? integer
 ---@return string
-local function tmux_error(completed)
-  if completed and completed.stderr and completed.stderr ~= "" then
-    return vim.trim(completed.stderr)
-  end
-  return "exit " .. tostring(completed and completed.code or "?")
-end
-
----@return boolean
-local function tmux_available()
-  return vim.env.TMUX ~= nil and vim.env.TMUX ~= "" and vim.fn.executable("tmux") == 1
-end
-
---- Find the tmux pane (outside Neovim) currently running `name`. Matches
---- `pane_current_command` first; that is the process comm, so node-based
---- installs of e.g. claude report `node` — the pane title (set by the
---- agent TUI) is accepted as a fallback match.
----@param name string
----@return string|nil pane, string|nil err
-local function find_tmux_pane(name)
-  local format = "#{pane_id}\t#{pane_current_command}\t#{pane_title}"
-  local completed, ok = tmux_run({ "tmux", "list-panes", "-a", "-F", format })
-  if not ok then
-    return nil, "tmux list-panes failed: " .. tmux_error(completed)
-  end
-
-  local matches = {}
-  local stdout = completed and completed.stdout or ""
-  for line in stdout:gmatch("[^\n]+") do
-    local pane, cmd, title = line:match("^([^%s]+)%s+(%S+)%s+(.*)$")
-    if not pane then
-      pane, cmd = line:match("^([^%s]+)%s+(%S+)$")
-    end
-    local title_match = title ~= nil and title ~= "" and title:lower():find(name:lower(), 1, true) ~= nil
-    if pane and (cmd == name or title_match) and pane ~= vim.env.TMUX_PANE then
-      matches[#matches + 1] = pane
+local function send_target_dir(prev_winid)
+  if prev_winid and vim.api.nvim_win_is_valid(prev_winid) then
+    local bufnr = vim.api.nvim_win_get_buf(prev_winid)
+    if vim.bo[bufnr].buftype == "" then
+      local path = vim.api.nvim_buf_get_name(bufnr)
+      local dir = path ~= "" and vim.fn.fnamemodify(path, ":h") or nil
+      if dir and dir ~= "" then
+        return dir
+      end
     end
   end
-
-  if #matches > 1 then
-    return nil, ("multiple tmux panes running %s; set adapter.terminal.pane"):format(name)
-  end
-  return matches[1]
-end
-
---- Paste `resolved` into a tmux pane (bracketed paste when the program in
---- the pane asked for it), then submit when requested.
----@param pane string
----@param resolved string
----@param submit boolean
----@return boolean ok, string|nil err
-local function send_to_pane(pane, resolved, submit)
-  local buffer = ("briefing-prompt-%d"):format(vim.fn.getpid())
-  local completed, ok = tmux_run({ "tmux", "load-buffer", "-b", buffer, "-" }, resolved)
-  if not ok then
-    return false, "tmux load-buffer failed: " .. tmux_error(completed)
-  end
-
-  completed, ok = tmux_run({ "tmux", "paste-buffer", "-b", buffer, "-p", "-t", pane })
-  tmux_run({ "tmux", "delete-buffer", "-b", buffer })
-  if not ok then
-    return false, "tmux paste-buffer failed: " .. tmux_error(completed)
-  end
-
-  if submit then
-    completed, ok = tmux_run({ "tmux", "send-keys", "-t", pane, "Enter" })
-    if not ok then
-      return false, "tmux send-keys failed: " .. tmux_error(completed)
-    end
-  end
-  return true
+  return vim.fn.getcwd()
 end
 
 --- Open a fresh split holding a new terminal job for `argv`. The split
@@ -240,8 +170,8 @@ local function spawn(term_cfg, argv, payload, prev_winid)
 end
 
 --- Send the prompt to a plain terminal: an in-Neovim terminal job first,
---- then a tmux pane running the configured command, then a freshly
---- spawned split. Tokens are always resolved inline (no `@ref`
+--- then a tmux pane running the agent, then a freshly spawned split.
+--- Tokens are always resolved inline (no `@ref`
 --- translation — there is no opencode-aware receiver on this path).
 ---@param raw_text string
 ---@param tokens briefing.Token[]
@@ -262,11 +192,11 @@ function M.send(raw_text, tokens, prev_winid)
 
   -- An explicitly configured tmux pane wins over job discovery.
   if term_cfg.pane then
-    if not tmux_available() then
+    if not tmux.available() then
       vim.notify("Briefing: adapter.terminal.pane is set but tmux is unavailable", vim.log.levels.ERROR)
       return false
     end
-    local ok, err = send_to_pane(term_cfg.pane, resolved, submit)
+    local ok, err = tmux.send_to_pane(term_cfg.pane, resolved, submit)
     if not ok then
       vim.notify("Briefing: " .. tostring(err), vim.log.levels.ERROR)
     end
@@ -293,14 +223,18 @@ function M.send(raw_text, tokens, prev_winid)
     dlog("terminal: job " .. job .. " gone, falling through")
   end
 
-  if name and tmux_available() then
-    local pane, pane_err = find_tmux_pane(name)
+  if tmux.available() then
+    local pane, pane_err, candidates = tmux.find_pane(name, send_target_dir(prev_winid))
     if pane_err then
       vim.notify("Briefing: " .. pane_err, vim.log.levels.ERROR)
       return false
     end
+    if candidates then
+      tmux.pick_pane(candidates, resolved, submit)
+      return false
+    end
     if pane then
-      local ok, err = send_to_pane(pane, resolved, submit)
+      local ok, err = tmux.send_to_pane(pane, resolved, submit)
       if not ok then
         vim.notify("Briefing: " .. tostring(err), vim.log.levels.ERROR)
       end

@@ -212,10 +212,15 @@ local defaults = {
       --- Agent command, e.g. "opencode", "claude", or { "codex" }.
       --- Recognises its already-running terminal job / tmux pane, and is
       --- spawned in a split when neither is found. Tmux pane matching uses
-      --- the pane's current command, falling back to its title (node-based
-      --- installs of e.g. claude report `node` as the command).
-      --- Default (nil): any single terminal job qualifies; spawn and tmux
-      --- discovery are disabled.
+      --- the pane's current command and title, plus the process tree under
+      --- the pane, so node-based and wrapper launches (`node …/cli.js`,
+      --- `mise exec opencode`) also match. Any tmux window or session on
+      --- the server qualifies, also when Neovim runs outside tmux. When
+      --- several panes match, the one in the current buffer's directory
+      --- wins; otherwise a picker asks which pane to use.
+      --- Default (nil): any single terminal job qualifies; tmux discovery
+      --- then only accepts a pane running a known agent (opencode, claude,
+      --- codex, aider, gemini, goose), and spawn is disabled.
       ---@type string|string[]?
       command = nil,
 
@@ -309,7 +314,7 @@ Adapters deliver the resolved prompt to your agent. Tokens are always resolved i
 For agents running in a plain terminal with no editor integration. On `<C-s>`, briefing finds your agent and bracketed-pastes the prompt into its input (so TUIs receive it as one paste, not line-by-line submits), then sends Enter unless `submit = false`. Transports, in order:
 
 1. **In-Neovim terminal job** — a `:terminal`/`snacks.terminal`/toggleterm buffer. With `command` set, the job whose buffer name contains it wins (e.g. `term://…:opencode`); without `command`, any single terminal job qualifies. Multiple matches are an error, never a guess.
-2. **tmux pane** — when Neovim runs inside tmux and `command` is set, the pane whose current command matches (e.g. `opencode` next to your editor pane; node-based installs report `node`, so the pane title is checked as a fallback). Sent with `tmux paste-buffer -p`, so bracketed paste applies when the agent TUI requested it. Set `pane = "%3"` (or `"{next}"`) to target a pane explicitly.
+2. **tmux pane** — any window or session on the tmux server (also when Neovim runs outside tmux): the pane whose current command or title matches `command`, or whose process tree contains the agent (catches node-based installs reporting `node` and wrapper launches like `mise exec opencode`). Without `command`, a single pane running a known agent (`opencode`, `claude`, `codex`, `aider`, `gemini`, `goose`) qualifies instead. If several panes match, the one whose directory matches the current buffer's directory (else Neovim's cwd) wins; if none does, a picker asks which pane — cancelling keeps the draft open. Sent with `tmux paste-buffer -p`, so bracketed paste applies when the agent TUI requested it. Set `pane = "%3"` (or `"{next}"`) to target a pane explicitly and skip discovery.
 3. **Spawn** — when neither is found and `command` is set, the agent is opened in a new split and the prompt pasted after `spawn_delay` ms (default 1000) for its TUI to start.
 
 ```lua

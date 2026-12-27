@@ -12,11 +12,27 @@ return function(h)
   -- Helpers
   -- ---------------------------------------------------------------------------
 
+  -- Hermetic tmux: discovery must never shell out to a real server in
+  -- tests (it could paste a test prompt into a live agent pane).
+  -- reset() installs this stub; tmux cases override it locally via
+  -- stub_tmux(), capturing the stub as their "orig" to restore.
+  local real_executable = vim.fn.executable
+  local function tmux_off_executable(prog)
+    if prog == "tmux" then
+      return 0
+    end
+    return real_executable(prog)
+  end
+
   local function reset()
+    vim.fn.executable = tmux_off_executable
+    vim.env.TMUX = ""
+    vim.env.TMUX_PANE = nil
     config.setup()
     package.loaded["briefing.adapter"] = nil
     package.loaded["briefing.adapter.callback"] = nil
     package.loaded["briefing.adapter.terminal"] = nil
+    package.loaded["briefing.adapter.terminal.tmux"] = nil
     package.loaded["briefing.adapter.sidekick"] = nil
     package.loaded["briefing.context"] = nil
     package.loaded["briefing.context.buffer"] = nil
@@ -52,6 +68,65 @@ return function(h)
         end,
       }
     end
+  end
+
+  -- Stub vim.system for tmux list-panes / ps / buffer commands and
+  -- (optionally) vim.ui.select; records every system call. Returns the
+  -- calls table and a restore function.
+  ---@param opts? table  { panes?, ps?, panes_code?, panes_stderr?, load_code?, load_stderr?, select? }
+  ---@return table[] calls, fun() restore
+  local function stub_tmux(opts)
+    opts = opts or {}
+    local calls = {}
+    local orig_system = vim.system
+    local orig_executable = vim.fn.executable
+    local orig_select = vim.ui.select
+    vim.system = function(args, sopts)
+      calls[#calls + 1] = { args = args, stdin = sopts and sopts.stdin or nil }
+      local code, stdout, stderr = 0, "", ""
+      if args[1] == "ps" then
+        stdout = opts.ps or ""
+      elseif args[2] == "list-panes" then
+        code = opts.panes_code or 0
+        stderr = opts.panes_stderr or ""
+        stdout = opts.panes or ""
+      elseif args[2] == "load-buffer" then
+        code = opts.load_code or 0
+        stderr = opts.load_stderr or ""
+      end
+      return {
+        wait = function()
+          return { code = code, stdout = stdout, stderr = stderr }
+        end,
+      }
+    end
+    vim.fn.executable = function(prog)
+      if prog == "tmux" then
+        return 1
+      end
+      return orig_executable(prog)
+    end
+    if opts.select then
+      vim.ui.select = opts.select
+    end
+    local function restore()
+      vim.system = orig_system
+      vim.fn.executable = orig_executable
+      vim.ui.select = orig_select
+    end
+    return calls, restore
+  end
+
+  ---@param calls table[]
+  ---@param pane string
+  ---@return boolean
+  local function saw_paste_to(calls, pane)
+    for _, call in ipairs(calls) do
+      if call.args[2] == "paste-buffer" and vim.tbl_contains(call.args, pane) then
+        return true
+      end
+    end
+    return false
   end
 
   -- Extract the plain string from a sidekick.Text[] (for assertions).
@@ -883,6 +958,394 @@ return function(h)
 
         eq(result, true, "terminal adapter matches tmux panes by title when command is a runtime")
         eq(saw_paste, true, "terminal adapter matches tmux panes by title when command is a runtime")
+        reset()
+      end
+      test_case()
+    end
+
+    -- matches a tmux pane by its process tree when the pane command is a
+    -- runtime (node) and the pane title does not contain the agent name
+    do
+      local test_case = function()
+        reset()
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal", terminal = { command = "opencode" } } })
+        local calls, restore_tmux = stub_tmux({
+          panes = "%5\t500\tnode\tmyproject\n%4\t400\tnvim\tnvim\n",
+          ps = "400 1 /opt/homebrew/bin/nvim nvim\n500 1 /bin/zsh -zsh\n"
+            .. "501 500 /opt/homebrew/bin/node node /opt/homebrew/lib/node_modules/opencode/cli.js\n",
+        })
+
+        local result = terminal_adapter.send("hello pane", no_tokens, nil)
+        restore_tmux()
+
+        eq(result, true, "terminal adapter matches tmux panes by process tree")
+        eq(saw_paste_to(calls, "%5"), true, "terminal adapter matches tmux panes by process tree")
+        reset()
+      end
+      test_case()
+    end
+
+    -- discovers the pane running a known agent when no command is configured
+    do
+      local test_case = function()
+        reset()
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal" } })
+        local calls, restore_tmux = stub_tmux({
+          panes = "%7\t700\topencode\tOpenCode\n%4\t400\tnvim\tnvim\n",
+          ps = "400 1 /opt/homebrew/bin/nvim nvim\n700 1 /opt/homebrew/bin/opencode opencode\n",
+        })
+
+        local result = terminal_adapter.send("hello pane", no_tokens, nil)
+        restore_tmux()
+
+        eq(result, true, "terminal adapter discovers a known-agent tmux pane without a configured command")
+        eq(
+          saw_paste_to(calls, "%7"),
+          true,
+          "terminal adapter discovers a known-agent tmux pane without a configured command"
+        )
+        reset()
+      end
+      test_case()
+    end
+
+    -- discovers a tmux pane when Neovim itself runs outside tmux
+    do
+      local test_case = function()
+        reset()
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal", terminal = { command = "opencode" } } })
+        local calls, restore_tmux = stub_tmux({ panes = "%7\topencode\topencode\n" })
+
+        local result = terminal_adapter.send("hello pane", no_tokens, nil)
+        restore_tmux()
+
+        eq(result, true, "terminal adapter discovers tmux panes when Neovim runs outside tmux")
+        eq(saw_paste_to(calls, "%7"), true, "terminal adapter discovers tmux panes when Neovim runs outside tmux")
+        reset()
+      end
+      test_case()
+    end
+
+    -- with several agent panes, the one in the current directory wins outright
+    do
+      local test_case = function()
+        reset()
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal", terminal = { command = "opencode" } } })
+        local cwd = vim.fn.getcwd()
+        local select_called = false
+        local calls, restore_tmux = stub_tmux({
+          panes = "%7\t700\tmain:5.agent\t"
+            .. cwd
+            .. "\topencode\tOpenCode\n%8\t800\tmain:6.other\t/tmp/other-project\topencode\tOpenCode\n",
+          ps = "400 1 /opt/homebrew/bin/nvim nvim\n700 1 /opt/homebrew/bin/opencode opencode\n800 1 /opt/homebrew/bin/opencode opencode\n",
+          select = function(_, _, on_choice)
+            select_called = true
+            on_choice(nil)
+          end,
+        })
+
+        local result = terminal_adapter.send("hello pane", no_tokens, nil)
+        restore_tmux()
+
+        eq(result, true, "terminal adapter prefers the tmux pane in the current directory")
+        eq(saw_paste_to(calls, "%7"), true, "terminal adapter prefers the tmux pane in the current directory")
+        eq(select_called, false, "terminal adapter prefers the tmux pane in the current directory")
+        reset()
+      end
+      test_case()
+    end
+
+    -- with several agent panes and no directory match, asks which pane to use
+    do
+      local test_case = function()
+        reset()
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal", terminal = { command = "opencode" } } })
+        ---@type string|nil
+        local picker_label = nil
+        local calls, restore_tmux = stub_tmux({
+          panes = "%7\t700\tmain:5.agent\t/tmp/project-a\topencode\tOpenCode\n%8\t800\tmain:6.other\t/tmp/project-b\topencode\tOpenCode\n",
+          ps = "700 1 /opt/homebrew/bin/opencode opencode\n800 1 /opt/homebrew/bin/opencode opencode\n",
+          select = function(items, opts, on_choice)
+            picker_label = opts.format_item(items[2])
+            on_choice(items[2])
+          end,
+        })
+
+        local result = terminal_adapter.send("hello pane", no_tokens, nil)
+        restore_tmux()
+
+        eq(result, false, "terminal adapter defers to the pane picker for ambiguous tmux panes")
+        eq(saw_paste_to(calls, "%8"), true, "terminal adapter defers to the pane picker for ambiguous tmux panes")
+        check(
+          picker_label ~= nil and picker_label:find("/tmp/project-b", 1, true) ~= nil,
+          "terminal adapter pane picker labels panes with their directory"
+        )
+        reset()
+      end
+      test_case()
+    end
+
+    -- cancelling the pane picker sends nothing and leaves the draft open
+    do
+      local test_case = function()
+        reset()
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal", terminal = { command = "opencode" } } })
+        local calls, restore_tmux = stub_tmux({
+          panes = "%7\topencode\tOpenCode\n%8\topencode\tOpenCode\n",
+          select = function(_, _, on_choice)
+            on_choice(nil)
+          end,
+        })
+
+        local result = terminal_adapter.send("hello pane", no_tokens, nil)
+        restore_tmux()
+
+        eq(result, false, "terminal adapter sends nothing when the pane picker is cancelled")
+        eq(saw_paste_to(calls, "%7"), false, "terminal adapter sends nothing when the pane picker is cancelled")
+        eq(saw_paste_to(calls, "%8"), false, "terminal adapter sends nothing when the pane picker is cancelled")
+        reset()
+      end
+      test_case()
+    end
+
+    -- falls through to spawn when no tmux server is running
+    do
+      local test_case = function()
+        reset()
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal", terminal = { command = { "cat" } } } })
+        local _, restore_tmux = stub_tmux({
+          panes_code = 1,
+          panes_stderr = "no server running on /tmp/tmux-501/default\n",
+        })
+        ---@type string|nil
+        local sent_data = nil
+        local orig_chansend = vim.fn.chansend
+        vim.fn.chansend = function(_, data)
+          sent_data = data
+          return #data
+        end
+        local orig_defer = vim.defer_fn
+        vim.defer_fn = function(fn, _)
+          fn()
+        end
+
+        local result = terminal_adapter.send("spawn me", no_tokens, nil)
+
+        local term_winid = vim.api.nvim_get_current_win()
+        local term_bufnr = vim.api.nvim_win_get_buf(term_winid)
+        pcall(vim.cmd, "stopinsert")
+        pcall(vim.api.nvim_win_close, term_winid, true)
+        delete_buf(term_bufnr)
+
+        restore_tmux()
+        vim.fn.chansend = orig_chansend
+        vim.defer_fn = orig_defer
+
+        eq(result, false, "terminal adapter spawns when no tmux server is running")
+        eq(sent_data, "\027[200~spawn me\027[201~\r", "terminal adapter spawns when no tmux server is running")
+        reset()
+      end
+      test_case()
+    end
+
+    -- with no command configured and several known-agent panes, asks which pane to use
+    do
+      local test_case = function()
+        reset()
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal" } })
+        local calls, restore_tmux = stub_tmux({
+          panes = "%7\t700\tmain:5.agent\t/tmp/project-a\topencode\tOpenCode\n%8\t800\tmain:6.other\t/tmp/project-b\topencode\tOpenCode\n",
+          ps = "700 1 /opt/homebrew/bin/opencode opencode\n800 1 /opt/homebrew/bin/opencode opencode\n",
+          select = function(items, _, on_choice)
+            on_choice(items[1])
+          end,
+        })
+
+        local result = terminal_adapter.send("hello pane", no_tokens, nil)
+        restore_tmux()
+
+        eq(result, false, "terminal adapter asks which pane to use for known agents")
+        eq(saw_paste_to(calls, "%7"), true, "terminal adapter asks which pane to use for known agents")
+        reset()
+      end
+      test_case()
+    end
+
+    -- with several agent panes in the same directory, asks which pane to use
+    do
+      local test_case = function()
+        reset()
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal", terminal = { command = "opencode" } } })
+        local cwd = vim.fn.getcwd()
+        local select_called = false
+        local calls, restore_tmux = stub_tmux({
+          panes = "%7\t700\tmain:5.agent\t"
+            .. cwd
+            .. "\topencode\tOpenCode\n%8\t800\tmain:6.other\t"
+            .. cwd
+            .. "\topencode\tOpenCode\n",
+          ps = "700 1 /opt/homebrew/bin/opencode opencode\n800 1 /opt/homebrew/bin/opencode opencode\n",
+          select = function(items, _, on_choice)
+            select_called = true
+            on_choice(items[2])
+          end,
+        })
+
+        local result = terminal_adapter.send("hello pane", no_tokens, nil)
+        restore_tmux()
+
+        eq(result, false, "terminal adapter asks which pane to use on a directory tie")
+        eq(select_called, true, "terminal adapter asks which pane to use on a directory tie")
+        eq(saw_paste_to(calls, "%8"), true, "terminal adapter asks which pane to use on a directory tie")
+        reset()
+      end
+      test_case()
+    end
+
+    -- a failed send to the picked pane notifies and keeps the draft open
+    do
+      local test_case = function()
+        reset()
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal", terminal = { command = "opencode" } } })
+        local dummy_bufnr = vim.api.nvim_create_buf(true, false)
+        local dummy_winid =
+          vim.api.nvim_open_win(dummy_bufnr, false, { relative = "editor", width = 20, height = 3, row = 0, col = 0 })
+        vim.t.briefing_winid = dummy_winid
+        ---@type string|nil
+        local notified = nil
+        local orig_notify = vim.notify
+        vim.notify = function(msg, _)
+          notified = msg
+        end
+        local calls, restore_tmux = stub_tmux({
+          panes = "%7\t700\topencode\tOpenCode\n%8\t800\topencode\tOpenCode\n",
+          load_code = 1,
+          load_stderr = "boom\n",
+          select = function(items, _, on_choice)
+            on_choice(items[1])
+          end,
+        })
+
+        local result = terminal_adapter.send("hello pane", no_tokens, nil)
+        restore_tmux()
+        vim.notify = orig_notify
+
+        check(
+          (notified or ""):find("load-buffer", 1, true) ~= nil,
+          "terminal adapter keeps the draft open when the picked pane send fails"
+        )
+        eq(result, false, "terminal adapter keeps the draft open when the picked pane send fails")
+        eq(vim.t.briefing_winid, dummy_winid, "terminal adapter keeps the draft open when the picked pane send fails")
+        eq(saw_paste_to(calls, "%7"), false, "terminal adapter keeps the draft open when the picked pane send fails")
+
+        vim.t.briefing_winid = nil
+        pcall(vim.api.nvim_win_close, dummy_winid, true)
+        delete_buf(dummy_bufnr)
+        reset()
+      end
+      test_case()
+    end
+
+    -- a successful send to the picked pane closes the briefing window
+    do
+      local test_case = function()
+        reset()
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal", terminal = { command = "opencode" } } })
+        local dummy_bufnr = vim.api.nvim_create_buf(true, false)
+        local dummy_winid =
+          vim.api.nvim_open_win(dummy_bufnr, false, { relative = "editor", width = 20, height = 3, row = 0, col = 0 })
+        vim.t.briefing_winid = dummy_winid
+        local calls, restore_tmux = stub_tmux({
+          panes = "%7\t700\topencode\tOpenCode\n%8\t800\topencode\tOpenCode\n",
+          select = function(items, _, on_choice)
+            on_choice(items[1])
+          end,
+        })
+
+        local result = terminal_adapter.send("hello pane", no_tokens, nil)
+        restore_tmux()
+
+        eq(result, false, "terminal adapter defers the close until the picked pane send")
+        eq(saw_paste_to(calls, "%7"), true, "terminal adapter closes the briefing window after a picked-pane send")
+        eq(vim.t.briefing_winid, nil, "terminal adapter closes the briefing window after a picked-pane send")
+
+        if vim.api.nvim_win_is_valid(dummy_winid) then
+          vim.t.briefing_winid = nil
+          pcall(vim.api.nvim_win_close, dummy_winid, true)
+        end
+        delete_buf(dummy_bufnr)
+        reset()
+      end
+      test_case()
+    end
+
+    -- discovers a known agent launched through npx when no command is configured
+    do
+      local test_case = function()
+        reset()
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal" } })
+        local calls, restore_tmux = stub_tmux({
+          panes = "%7\t700\tnode\tmyproject\n%4\t400\tnvim\tnvim\n",
+          ps = "400 1 /opt/homebrew/bin/nvim nvim\n700 1 /bin/zsh -zsh\n701 700 /opt/homebrew/bin/npx npx opencode\n",
+        })
+
+        local result = terminal_adapter.send("hello pane", no_tokens, nil)
+        restore_tmux()
+
+        eq(result, true, "terminal adapter discovers known agents launched through npx")
+        eq(saw_paste_to(calls, "%7"), true, "terminal adapter discovers known agents launched through npx")
+        reset()
+      end
+      test_case()
+    end
+
+    -- the directory shortcut compares real paths, so a symlinked pane path still wins
+    do
+      local test_case = function()
+        reset()
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal", terminal = { command = "opencode" } } })
+        local real_dir = vim.fn.tempname()
+        vim.fn.mkdir(real_dir, "p")
+        local link_dir = real_dir .. "-link"
+        local linked = pcall(vim.uv.fs_symlink, real_dir, link_dir)
+        if linked then
+          local bufnr = vim.api.nvim_create_buf(true, false)
+          vim.api.nvim_buf_set_name(bufnr, real_dir .. "/file.lua")
+          local winid =
+            vim.api.nvim_open_win(bufnr, false, { relative = "editor", width = 20, height = 3, row = 0, col = 0 })
+          local calls, restore_tmux = stub_tmux({
+            panes = "%7\t700\tmain:5.agent\t"
+              .. link_dir
+              .. "\topencode\tOpenCode\n%8\t800\tmain:6.other\t/tmp/briefing-other-project\topencode\tOpenCode\n",
+            ps = "700 1 /opt/homebrew/bin/opencode opencode\n800 1 /opt/homebrew/bin/opencode opencode\n",
+          })
+
+          local result = terminal_adapter.send("hello pane", no_tokens, winid)
+          restore_tmux()
+
+          eq(result, true, "terminal adapter matches pane directories through symlinks")
+          eq(saw_paste_to(calls, "%7"), true, "terminal adapter matches pane directories through symlinks")
+
+          pcall(vim.api.nvim_win_close, winid, true)
+          delete_buf(bufnr)
+          vim.fn.delete(link_dir, "rf")
+          vim.fn.delete(real_dir, "rf")
+        else
+          eq(1, 1, "terminal adapter matches pane directories through symlinks (skipped: no symlink support)")
+        end
         reset()
       end
       test_case()
@@ -1948,4 +2411,6 @@ return function(h)
       test_case()
     end
   end
+
+  vim.fn.executable = real_executable
 end
