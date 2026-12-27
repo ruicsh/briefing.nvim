@@ -17,8 +17,8 @@
 # top-right, acme-api bottom-right), so `<C-s>` exercises the real
 # terminal adapter end to end: discover both panes, ask which instance
 # should receive the prompt, and paste the fully resolved prompt
-# (`#diff` inlined as a fenced diff, `@src/db.lua` attached as a fenced
-# file) into the chosen one.
+# (`#diff:unstaged` inlined as a fenced diff, `@src/db.lua` attached as
+# a fenced file) into the chosen one.
 Output assets/demo.gif
 Set Shell bash
 Set FontFamily "JetBrainsMono Nerd Font"
@@ -49,8 +49,9 @@ Type ",b"
 Wait+Screen /Briefing/
 Sleep 1500ms
 
-# Write the prompt: #diff for the current buffer's unstaged change,
-# @src/db.lua for the staged retry helper.
+# Write the prompt: #diff:unstaged for the current buffer's unstaged
+# change (picked via # <Tab> autocomplete), @src/db.lua for the staged
+# retry helper.
 Type "Why does list_orders still return every order?"
 Enter
 Type "The status filter never seems to reach the request."
@@ -58,12 +59,41 @@ Enter
 Enter
 Type "Unstaged changes:"
 Enter
-Type "#diff"
+# <Tab> after #d opens context autocomplete; <C-n> + <C-y> picks #diff.
+# (This config maps <Down>/<CR> in insert mode, so pum navigation and
+# accept use <C-n>/<C-y> instead.)
+Type "#d"
+Tab
+Sleep 1500ms
+Wait+Screen /#diagnostics/
+Ctrl+N
+Sleep 800ms
+Ctrl+Y
+# <Tab> after the colon opens suboption autocomplete; <C-n> twice
+# (buffer -> staged -> unstaged) + <C-y> picks #diff:unstaged.
+Type ":"
+Tab
+Sleep 1500ms
+Wait+Screen /unstaged/
+Ctrl+N
+Sleep 400ms
+Ctrl+N
+Sleep 800ms
+Ctrl+Y
+Sleep 1200ms
 Enter
 Type "The helper it calls:"
 Enter
-Type "@src/db.lua"
-Sleep 3s
+# <Tab> after @ opens the file picker; filter to src/db and confirm.
+Type "@"
+Tab
+Sleep 2s
+Wait+Screen /db\.lua/
+Type "src/db"
+Sleep 1500ms
+Wait+Screen /db\.lua/
+Enter
+Sleep 2s
 
 # q closes the window; the draft persists. ,b reopens it as left.
 Escape
