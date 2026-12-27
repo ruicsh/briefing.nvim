@@ -14,7 +14,7 @@ No other plugin is required to send. If you already use [sidekick.nvim](https://
 - Context variables (`#buffer`, `#buffers`, `#diagnostics`, `#diff`, `#filepath`, `#selection`, `#quickfix`, `#file`) that resolve editor state into your prompt
 - Resource references (`@<file>`, `@<folder>`, `http(s)://url`) for attaching external content
 - Interactive file and buffer pickers — fuzzy picker via snacks.picker when installed, built-in `vim.ui.select` fallback otherwise
-- Built-in terminal adapter (default): bracketed-pastes into your agent's in-Neovim terminal job, its tmux pane, or a freshly spawned split — clipboard/callback and opt-in sidekick adapters also included
+- Built-in terminal adapter (default): bracketed-pastes into your agent's in-Neovim terminal job, a tmux pane you pick from a list, or a freshly spawned split — clipboard/callback and opt-in sidekick adapters also included
 - Reusable prompt templates
 
 ## Requirements
@@ -209,25 +209,26 @@ local defaults = {
 
     --- Options for the terminal adapter (default). Pastes the resolved prompt
     --- (bracketed paste) into an in-Neovim terminal job running the agent,
-    --- else into the tmux pane running it, else spawns it in a new split.
+    --- else lists the server's tmux panes for picking, else spawns it in a
+    --- new split.
     terminal = {
       --- Agent command, e.g. "opencode", "claude", or { "codex" }.
-      --- Recognises its already-running terminal job / tmux pane, and is
-      --- spawned in a split when neither is found. Tmux pane matching uses
-      --- the pane's current command and title, plus the process tree under
-      --- the pane, so node-based and wrapper launches (`node …/cli.js`,
-      --- `mise exec opencode`) also match. Any tmux window or session on
-      --- the server qualifies, also when Neovim runs outside tmux. When
-      --- several panes match, the one in the current buffer's directory
-      --- wins; otherwise a picker asks which pane to use.
-      --- Default (nil): any single terminal job qualifies; tmux discovery
-      --- then only accepts a pane running a known agent (opencode, claude,
-      --- codex, aider, gemini, goose), and spawn is disabled.
+      --- Recognises its already-running terminal job by name, and is
+      --- spawned in a split when no job is found. Tmux: when no job
+      --- matches, every pane except Neovim's own is listed (id,
+      --- session:window, path, current command, title) and the prompt
+      --- goes to the pane you pick — briefing never guesses which pane
+      --- runs the agent, so node-based and wrapper launches
+      --- (`node …/cli.js`, `mise exec opencode`) need no special
+      --- handling. Cancelling the picker keeps the draft open.
+      --- Default (nil): any single terminal job qualifies and spawn is
+      --- disabled; the tmux pane list still applies.
       ---@type string|string[]?
       command = nil,
 
       --- Explicit tmux pane target, e.g. "%3" or "{next}".
-      --- Takes precedence over job discovery. Default (nil): auto-discover.
+      --- Takes precedence over job discovery and the pane list.
+      --- Default (nil): list panes for picking.
       ---@type string?
       pane = nil,
 
@@ -313,11 +314,11 @@ Adapters deliver the resolved prompt to your agent. Tokens are always resolved i
 
 ### `terminal` (default)
 
-For agents running in a plain terminal with no editor integration. On `<C-s>`, briefing finds your agent and bracketed-pastes the prompt into its input (so TUIs receive it as one paste, not line-by-line submits), then sends Enter unless `submit = false`. Transports, in order:
+For agents running in a plain terminal with no editor integration. On `<C-s>`, briefing bracketed-pastes the prompt into its input (so TUIs receive it as one paste, not line-by-line submits) via the first transport that applies, then sends Enter unless `submit = false`. Transports, in order:
 
 1. **In-Neovim terminal job** — a `:terminal`/`snacks.terminal`/toggleterm buffer. With `command` set, the job whose buffer name contains it wins (e.g. `term://…:opencode`); without `command`, any single terminal job qualifies. Multiple matches are an error, never a guess.
-2. **tmux pane** — any window or session on the tmux server (also when Neovim runs outside tmux): the pane whose current command or title matches `command`, or whose process tree contains the agent (catches node-based installs reporting `node` and wrapper launches like `mise exec opencode`). Without `command`, a single pane running a known agent (`opencode`, `claude`, `codex`, `aider`, `gemini`, `goose`) qualifies instead. If several panes match, the one whose directory matches the current buffer's directory (else Neovim's cwd) wins; if none does, a picker asks which pane — cancelling keeps the draft open. Sent with `tmux paste-buffer -p`, so bracketed paste applies when the agent TUI requested it. Set `pane = "%3"` (or `"{next}"`) to target a pane explicitly and skip discovery.
-3. **Spawn** — when neither is found and `command` is set, the agent is opened in a new split and the prompt pasted after `spawn_delay` ms (default 1000) for its TUI to start.
+2. **tmux pane list** — every pane on the tmux server except Neovim's own (any window or session, also when Neovim runs outside tmux) is listed with its id, `session:window`, path, current command, and title, and the prompt goes to the pane you pick. Briefing never guesses which pane runs the agent, so node-based installs reporting `node` and wrapper launches like `mise exec opencode` need no special handling — you recognise the pane from its label. Cancelling the picker keeps the draft open. Sent with `tmux paste-buffer -p`, so bracketed paste applies when the agent TUI requested it. Set `pane = "%3"` (or `"{next}"`) to target a pane explicitly and skip the list.
+3. **Spawn** — when no job matches, tmux is unavailable or lists no panes, and `command` is set, the agent is opened in a new split and the prompt pasted after `spawn_delay` ms (default 1000) for its TUI to start.
 
 ```lua
 require("briefing").setup({
@@ -325,7 +326,7 @@ require("briefing").setup({
     name = "terminal", -- default
     terminal = {
       command = "opencode", -- or "claude", "codex", { "opencode", "--model", "…" }
-      -- pane = "%3",        -- optional: explicit tmux pane, skips discovery
+      -- pane = "%3",        -- optional: explicit tmux pane, skips the pane list
       submit = true,         -- default; false stages the prompt without submitting
     },
   },

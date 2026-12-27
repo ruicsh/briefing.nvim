@@ -35,269 +35,17 @@ function M.available()
   return vim.fn.executable("tmux") == 1
 end
 
-local KNOWN_AGENT_NAMES = {
-  aider = true,
-  claude = true,
-  codex = true,
-  gemini = true,
-  goose = true,
-  opencode = true,
-}
-
-local LAUNCHER_NAMES = {
-  bunx = true,
-  env = true,
-  mise = true,
-  npx = true,
-  pnpm = true,
-  uvx = true,
-}
-
-local SCRIPT_EXTENSIONS = {
-  cjs = true,
-  js = true,
-  mjs = true,
-  py = true,
-  sh = true,
-  ts = true,
-}
-
----@class briefing.Process
----@field pid integer
----@field ppid integer
----@field comm string
----@field command string
-
----@class briefing.ProcessMap
----@field [integer] briefing.Process
-
----@class briefing.ProcessChildren
----@field [integer] integer[]
-
 ---@class briefing.TmuxPane
 ---@field id string
----@field pid? integer
+---@field pid? integer  pane's shell pid (only for own-pane detection)
 ---@field location? string  "session:windowIndex.windowName", for the picker label
 ---@field path? string  pane's current working directory
 ---@field cmd string
 ---@field title? string
 
----@param path string
----@return string
-local function base_name(path)
-  local trimmed = path:gsub("/+$", "")
-  return trimmed:match("([^/]+)$") or trimmed
-end
-
---- Whether one argv token names the agent: the token itself (a binary or
---- `npx opencode`), a script for it (`node …/opencode.js`), or a package
---- entry point (`…/opencode/cli.js`, `…/claude-code/cli.js`).
----@param token string
----@param name string
----@return boolean
-local function token_matches_name(token, name)
-  local cleaned = token:gsub("^[\"']", ""):gsub("[\"']$", "")
-  local base = base_name(cleaned)
-  if base == name then
-    return true
-  end
-  local stem, ext = base:match("^(.+)%.([^.]+)$")
-  if stem == name and ext and SCRIPT_EXTENSIONS[ext] then
-    return true
-  end
-  local entry = stem or base
-  if entry ~= "cli" and entry ~= "main" and entry ~= "index" then
-    return false
-  end
-  for segment in cleaned:gmatch("[^/]+") do
-    if segment == name or segment:sub(1, #name + 1) == name .. "-" then
-      return true
-    end
-  end
-  return false
-end
-
---- Whether a process is the configured agent, by comm or any argv token.
----@param proc briefing.Process
----@param name string
----@return boolean
-local function process_matches_name(proc, name)
-  if base_name(proc.comm) == name then
-    return true
-  end
-  for token in proc.command:gmatch("%S+") do
-    if token_matches_name(token, name) then
-      return true
-    end
-  end
-  return false
-end
-
---- Whether a process is a recognised coding agent. Strong signals
---- only — comm or argv[0] naming a known agent, or a known launcher
---- (`npx opencode`, `mise exec claude`) naming one in its first
---- arguments — so an unrelated tool mentioning an agent name elsewhere
---- in its arguments (an editor opening a file called `claude`) does
---- not qualify.
----@param proc briefing.Process
----@return boolean
-local function process_matches_known_agent(proc)
-  if KNOWN_AGENT_NAMES[base_name(proc.comm)] then
-    return true
-  end
-  local tokens = {}
-  for token in proc.command:gmatch("%S+") do
-    tokens[#tokens + 1] = token
-    if #tokens >= 4 then
-      break
-    end
-  end
-  local argv0 = tokens[1]
-  if not argv0 then
-    return false
-  end
-  for name in pairs(KNOWN_AGENT_NAMES) do
-    if token_matches_name(argv0, name) then
-      return true
-    end
-  end
-  if not LAUNCHER_NAMES[base_name(argv0)] then
-    return false
-  end
-  for i, token in ipairs(tokens) do
-    if i > 1 and token:sub(1, 1) ~= "-" then
-      for name in pairs(KNOWN_AGENT_NAMES) do
-        if token_matches_name(token, name) then
-          return true
-        end
-      end
-    end
-  end
-  return false
-end
-
---- Snapshot every process (`ps`), indexed by pid and by parent pid.
---- Returns empty tables when `ps` fails; comm/title matching still applies.
----@return briefing.ProcessMap processes, briefing.ProcessChildren children
-local function process_snapshot()
-  local processes = {}
-  local children = {}
-  local completed, ok = run_system({ "ps", "-axo", "pid=,ppid=,comm=,command=" })
-  if not ok then
-    return processes, children
-  end
-  local stdout = completed and completed.stdout or ""
-  for line in stdout:gmatch("[^\n]+") do
-    local raw_pid, raw_ppid, comm, command = line:match("^%s*(%d+)%s+(%d+)%s+(%S+)%s+(.*)$")
-    if not raw_pid then
-      raw_pid, raw_ppid, comm = line:match("^%s*(%d+)%s+(%d+)%s+(%S+)%s*$")
-      command = comm
-    end
-    if raw_pid and comm then
-      local pid = tonumber(raw_pid)
-      local ppid = tonumber(raw_ppid)
-      if pid and ppid then
-        processes[pid] = { pid = pid, ppid = ppid, comm = comm, command = command or comm }
-        local siblings = children[ppid] or {}
-        siblings[#siblings + 1] = pid
-        children[ppid] = siblings
-      end
-    end
-  end
-  return processes, children
-end
-
---- Whether walking up from this Neovim process reaches `pane_pid`, i.e.
---- the pane is the editor's own pane (its shell is an ancestor, or the
---- pane was started with Neovim as its command).
----@param pane_pid? integer
----@param processes briefing.ProcessMap
----@return boolean
-local function is_ancestor_pane(pane_pid, processes)
-  if not pane_pid then
-    return false
-  end
-  local pid = vim.fn.getpid()
-  local visited = {}
-  while pid and pid > 1 and not visited[pid] do
-    if pid == pane_pid then
-      return true
-    end
-    visited[pid] = true
-    local proc = processes[pid]
-    pid = proc and proc.ppid or nil
-  end
-  return false
-end
-
---- Whether any process in the pane's tree (the pane shell and everything
---- it spawned) is the agent. Catches wrapper and runtime launches
---- (`mise exec …`, `node …/<agent>/cli.js`) that `pane_current_command`
---- reports as the wrapper or runtime instead.
----@param pane_pid integer
----@param processes briefing.ProcessMap
----@param children briefing.ProcessChildren
----@param name? string  nil: match any known agent (strong signals only)
----@return boolean
-local function pane_tree_matches(pane_pid, processes, children, name)
-  local visited = {}
-  local stack = { pane_pid }
-  while #stack > 0 do
-    local pid = table.remove(stack)
-    if pid and not visited[pid] then
-      visited[pid] = true
-      local proc = processes[pid]
-      if proc and name and process_matches_name(proc, name) then
-        return true
-      end
-      if proc and not name and process_matches_known_agent(proc) then
-        return true
-      end
-      for _, child in ipairs(children[pid] or {}) do
-        stack[#stack + 1] = child
-      end
-    end
-  end
-  return false
-end
-
----@param title? string
----@return boolean
-local function title_matches_known_agent(title)
-  if not title or title == "" then
-    return false
-  end
-  local lower = title:lower()
-  for name in pairs(KNOWN_AGENT_NAMES) do
-    if lower == name or lower:sub(1, #name + 1) == name .. " " then
-      return true
-    end
-  end
-  return false
-end
-
----@param pane briefing.TmuxPane
----@param processes briefing.ProcessMap
----@param children briefing.ProcessChildren
----@param name? string
----@return boolean
-local function pane_matches(pane, processes, children, name)
-  if name then
-    local title_match = pane.title ~= nil and pane.title ~= "" and pane.title:lower():find(name:lower(), 1, true) ~= nil
-    if pane.cmd == name or title_match then
-      return true
-    end
-  elseif KNOWN_AGENT_NAMES[pane.cmd] or title_matches_known_agent(pane.title) then
-    return true
-  end
-  if pane.pid then
-    return pane_tree_matches(pane.pid, processes, children, name)
-  end
-  return false
-end
-
 --- Whether a failed system call means no tmux server is running at all,
---- in which case deferred-to-spawn is the right outcome, not an error.
+--- in which case an empty pane list (fall through to spawn) is the right
+--- outcome, not an error.
 ---@param completed table|nil
 ---@return boolean
 local function is_no_tmux_server(completed)
@@ -308,126 +56,124 @@ local function is_no_tmux_server(completed)
   return stderr:find("no server running", 1, true) ~= nil or stderr:find("failed to connect to server", 1, true) ~= nil
 end
 
---- Parse one tab-separated `list-panes -F` line. Current format:
---- id, pid, location, path, command, title. Older layouts (id,
---- pid/path/command, …) are accepted as well; the numeric second
---- field distinguishes them.
+--- Parse one tab-separated `list-panes -F` line:
+--- id, pid, command, location, path, title (title may itself contain tabs).
 ---@param line string
 ---@return briefing.TmuxPane|nil pane
 local function parse_pane_line(line)
   local fields = vim.split(line, "\t", { plain = true })
-  local pane
-  if #fields >= 6 and tonumber(fields[2]) then
-    pane = {
-      id = fields[1],
-      pid = tonumber(fields[2]),
-      location = fields[3],
-      path = fields[4],
-      cmd = fields[5],
-      title = table.concat(fields, "\t", 6),
-    }
-  elseif #fields >= 5 and tonumber(fields[2]) then
-    pane = {
-      id = fields[1],
-      pid = tonumber(fields[2]),
-      path = fields[3],
-      cmd = fields[4],
-      title = table.concat(fields, "\t", 5),
-    }
-  elseif #fields >= 4 and tonumber(fields[2]) then
-    pane = {
-      id = fields[1],
-      pid = tonumber(fields[2]),
-      cmd = fields[3],
-      title = table.concat(fields, "\t", 4),
-    }
-  elseif #fields >= 3 then
-    pane = { id = fields[1], cmd = fields[2], title = table.concat(fields, "\t", 3) }
-  elseif #fields == 2 then
-    pane = { id = fields[1], cmd = fields[2] }
-  end
-  if pane and (pane.id == "" or pane.cmd == "") then
+  if #fields < 3 or fields[1] == "" or fields[3] == "" then
     return nil
   end
-  ---@cast pane briefing.TmuxPane?
+  local title = nil
+  if #fields >= 6 then
+    title = table.concat(fields, "\t", 6)
+  end
+  local pid = tonumber(fields[2])
+  ---@cast pid integer?
+  ---@type briefing.TmuxPane
+  local pane = {
+    id = fields[1],
+    pid = pid,
+    location = fields[4] ~= "" and fields[4] or nil,
+    path = fields[5] ~= "" and fields[5] or nil,
+    cmd = fields[3],
+    title = title,
+  }
   return pane
 end
 
---- Resolve a directory to its real path so the cwd comparison is not
---- defeated by symlinks (`/tmp` vs `/private/tmp`, a repo opened
---- through a linked directory). Falls back to the raw path.
----@param path? string
----@return string|nil
-local function normalize_dir(path)
-  if not path or path == "" then
-    return nil
+---@class briefing.ProcessParents
+---@field [integer] integer
+
+--- Map pid → ppid from `ps`. Used only to recognise Neovim's own pane
+--- when `$TMUX_PANE` is unset (env-scrubbed launch inside tmux); not
+--- for guessing which pane runs an agent.
+---@return briefing.ProcessParents parents
+local function parent_map()
+  ---@type briefing.ProcessParents
+  local parents = {}
+  local completed, ok = run_system({ "ps", "-axo", "pid=,ppid=" })
+  if not ok then
+    return parents
   end
-  local real = vim.uv.fs_realpath(path)
-  return real or path
+  local stdout = completed and completed.stdout or ""
+  for line in stdout:gmatch("[^\n]+") do
+    local raw_pid, raw_ppid = line:match("^%s*(%d+)%s+(%d+)")
+    local pid, ppid = tonumber(raw_pid), tonumber(raw_ppid)
+    if pid and ppid then
+      ---@cast pid integer
+      ---@cast ppid integer
+      parents[pid] = ppid
+    end
+  end
+  return parents
 end
 
---- Find a tmux pane (outside Neovim’s own pane) running the agent, in any
---- window or session on the tmux server (`list-panes -a`). Works when
---- Neovim itself runs outside tmux, against the default server socket.
---- With `name`, matches the pane’s current command or title, or any
---- process in the pane’s tree. Without `name`, only a pane running a
---- recognised agent qualifies. When several panes match, the one whose
---- working directory is `target_dir` wins if exactly one matches;
---- otherwise the matches are returned as picker candidates.
----@param name? string
----@param target_dir? string
----@return string|nil pane, string|nil err, briefing.TmuxPane[]|nil candidates
-local function find_pane(name, target_dir)
-  local format = "#{pane_id}\t#{pane_pid}\t#{session_name}:#{window_index}.#{window_name}"
-    .. "\t#{pane_current_path}\t#{pane_current_command}\t#{pane_title}"
+--- Whether `pane` is Neovim's own pane: named by `$TMUX_PANE`, or an
+--- ancestor of this process when that variable is unset.
+---@param pane briefing.TmuxPane
+---@param parents briefing.ProcessParents
+---@return boolean
+local function is_own_pane(pane, parents)
+  if pane.id == vim.env.TMUX_PANE then
+    return true
+  end
+  if not pane.pid then
+    return false
+  end
+  local current = vim.fn.getpid()
+  local visited = {}
+  while current and current > 1 and not visited[current] do
+    if current == pane.pid then
+      return true
+    end
+    visited[current] = true
+    current = parents[current]
+  end
+  return false
+end
+
+--- List every pane on the tmux server except Neovim's own pane, in any
+--- window or session (`list-panes -a`). Works when Neovim itself runs
+--- outside tmux, against the default server socket. Briefing never
+--- guesses which pane runs the agent: the caller lists these panes and
+--- the user picks one, recognising it from the label (id, location,
+--- path, current command, title) — so node-based and wrapper launches
+--- need no special handling. An empty list means no server is running
+--- (or only Neovim's own pane exists); the caller falls through.
+---@return briefing.TmuxPane[] panes, string|nil err
+local function list_panes()
+  local format = "#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{session_name}:#{window_index}.#{window_name}"
+    .. "\t#{pane_current_path}\t#{pane_title}"
   local completed, ok = run_system({ "tmux", "list-panes", "-a", "-F", format })
   if not ok then
     if is_no_tmux_server(completed) then
-      return nil, nil
+      return {}
     end
-    return nil, "tmux list-panes failed: " .. system_error(completed)
+    return {}, "tmux list-panes failed: " .. system_error(completed)
   end
 
-  ---@type briefing.TmuxPane[]
-  local panes = {}
   local stdout = completed and completed.stdout or ""
+  ---@type briefing.TmuxPane[]
+  local all_panes = {}
   for line in stdout:gmatch("[^\n]+") do
     local pane = parse_pane_line(line)
     if pane then
+      all_panes[#all_panes + 1] = pane
+    end
+  end
+
+  local tmux_pane = vim.env.TMUX_PANE
+  local parents = (tmux_pane == nil or tmux_pane == "") and parent_map() or {}
+  ---@type briefing.TmuxPane[]
+  local panes = {}
+  for _, pane in ipairs(all_panes) do
+    if not is_own_pane(pane, parents) then
       panes[#panes + 1] = pane
     end
   end
-
-  local processes, children = process_snapshot()
-
-  ---@type briefing.TmuxPane[]
-  local matches = {}
-  for _, pane in ipairs(panes) do
-    local own_pane = pane.id == vim.env.TMUX_PANE or is_ancestor_pane(pane.pid, processes)
-    if not own_pane and pane_matches(pane, processes, children, name) then
-      matches[#matches + 1] = pane
-    end
-  end
-
-  if #matches == 1 then
-    return matches[1].id
-  end
-  if #matches > 1 then
-    local wanted_dir = normalize_dir(target_dir)
-    if wanted_dir then
-      local in_dir = {}
-      for _, pane in ipairs(matches) do
-        if normalize_dir(pane.path) == wanted_dir then
-          in_dir[#in_dir + 1] = pane
-        end
-      end
-      if #in_dir == 1 then
-        return in_dir[1].id
-      end
-    end
-    return nil, nil, matches
-  end
-  return nil
+  return panes
 end
 
 ---@param pane briefing.TmuxPane
@@ -492,10 +238,9 @@ local function send_to_pane(pane, resolved, submit)
   return true
 end
 
---- Several panes run the agent and none sits in the target directory:
---- let the user pick one. Async, like the sidekick tool picker — the
---- caller returns false so the briefing window stays open; choosing a
---- pane sends and closes it, cancelling (or a failed send) leaves the
+--- List the panes for picking. Async, like the sidekick tool picker —
+--- the caller returns false so the briefing window stays open; choosing
+--- a pane sends and closes it, cancelling (or a failed send) leaves the
 --- draft open and refocuses it.
 ---@param panes briefing.TmuxPane[]
 ---@param resolved string
@@ -523,7 +268,7 @@ local function pick_pane(panes, resolved, submit)
   end)
 end
 
-M.find_pane = find_pane
+M.list_panes = list_panes
 M.send_to_pane = send_to_pane
 M.pick_pane = pick_pane
 

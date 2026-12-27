@@ -10,14 +10,13 @@
 #   and panes are never listed or written to.
 #
 #   demo/work/bin/opencode (setup.sh, from demo/fake-agent.c) is a real
-#   executable under the agent's name, so its panes are discovered the
-#   same way a live agent's are: pane command, title, process tree.
+#   executable under the agent's name, so its panes are listed the
+#   same way a live agent's are: id, location, path, command, title.
 #
 # Pane order is the picker's order: the briefing.nvim instance (top
 # right) lists first, the acme-api instance (bottom right) second —
-# the tape presses Down once to choose it. Neither pane's directory is
-# the buffer's directory (src/), so the directory preference cannot
-# settle the choice and the picker appears.
+# the tape presses Down once to choose it. Briefing always lists the
+# panes in the tmux transport, so the picker appears as recorded.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -13,7 +13,7 @@
 # It also prepares demo/work/bin, gitignored like the repo:
 #
 #   opencode   fake-agent.c compiled under the agent's name, so a
-#              pane running it is discovered exactly like a live one
+#              pane running it is listed exactly like a live one
 #   tmux       wrapper exec'ing the real tmux on an isolated socket
 #              (-L briefing-demo), so the demo server never sees —
 #              or sends prompts into — the user's real panes

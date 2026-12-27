@@ -4,7 +4,7 @@ local dlog = require("briefing.log").dlog
 local tmux = require("briefing.adapter.terminal.tmux")
 
 --- Normalise the configured command into termopen argv and a plain name
---- (used to recognise an already-running agent terminal/pane).
+--- (used to recognise an already-running agent terminal job).
 ---@param command? string|string[]
 ---@return string|string[]|nil argv, string|nil name
 local function command_parts(command)
@@ -86,25 +86,6 @@ local function find_job(name)
   return only and only.job or nil
 end
 
---- Directory the prompt is about: the previous window's file directory,
---- else Neovim's working directory. Used to prefer the agent pane
---- running in the same project when several panes match.
----@param prev_winid? integer
----@return string
-local function send_target_dir(prev_winid)
-  if prev_winid and vim.api.nvim_win_is_valid(prev_winid) then
-    local bufnr = vim.api.nvim_win_get_buf(prev_winid)
-    if vim.bo[bufnr].buftype == "" then
-      local path = vim.api.nvim_buf_get_name(bufnr)
-      local dir = path ~= "" and vim.fn.fnamemodify(path, ":h") or nil
-      if dir and dir ~= "" then
-        return dir
-      end
-    end
-  end
-  return vim.fn.getcwd()
-end
-
 --- Open a fresh split holding a new terminal job for `argv`. The split
 --- gets its own buffer (`:new`) so `termopen` can never convert the
 --- buffer underneath the briefing float into a terminal; on failure the
@@ -170,7 +151,7 @@ local function spawn(term_cfg, argv, payload, prev_winid)
 end
 
 --- Send the prompt to a plain terminal: an in-Neovim terminal job first,
---- then a tmux pane running the agent, then a freshly spawned split.
+--- then tmux panes listed for picking, then a freshly spawned split.
 --- Tokens are always resolved inline (no `@ref`
 --- translation — there is no opencode-aware receiver on this path).
 ---@param raw_text string
@@ -224,23 +205,16 @@ function M.send(raw_text, tokens, prev_winid)
   end
 
   if tmux.available() then
-    local pane, pane_err, candidates = tmux.find_pane(name, send_target_dir(prev_winid))
+    local panes, pane_err = tmux.list_panes()
     if pane_err then
       vim.notify("Briefing: " .. pane_err, vim.log.levels.ERROR)
       return false
     end
-    if candidates then
-      tmux.pick_pane(candidates, resolved, submit)
+    if #panes > 0 then
+      tmux.pick_pane(panes, resolved, submit)
       return false
     end
-    if pane then
-      local ok, err = tmux.send_to_pane(pane, resolved, submit)
-      if not ok then
-        vim.notify("Briefing: " .. tostring(err), vim.log.levels.ERROR)
-      end
-      dlog("terminal: sent to tmux pane " .. pane)
-      return ok
-    end
+    -- No tmux server (or only Neovim's own pane): fall through to spawn.
   end
 
   if argv then

@@ -1,8 +1,8 @@
 /* Fake coding-agent TUI for the demo recording (demo/demo.tape).
    Compiled to demo/work/bin/opencode by demo/setup.sh: a real
    executable named "opencode", so tmux reports it as the pane's
-   current command and briefing's discovery recognises the pane the
-   same way it recognises a live agent. It sets the pane title,
+   current command and briefing's pane list labels it the same way
+   it labels a live agent. It sets the pane title,
    prints a banner, then echoes the opening lines of each received
    prompt prefixed with ▸. The instance label is argv[1]. */
 #include <stdio.h>
