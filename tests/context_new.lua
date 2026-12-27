@@ -873,6 +873,80 @@ return function(h)
       test_case()
     end
 
+    -- treats Windows drive-letter paths as absolute (no cwd prepended)
+    do
+      local test_case = function()
+        package.loaded["briefing.context.file"] = nil
+        file_resolver = require("briefing.context.file")
+
+        local captured
+        local orig_readfile = vim.fn.readfile
+        vim.fn.readfile = function(path)
+          captured = path
+          return { "local x = 1", "return x" }
+        end
+        local result = file_resolver.resolve("C:/Users/runneradmin/AppData/Local/Temp/1.lua")
+        local captured_forward = captured
+        local backslash_result = file_resolver.resolve("C:\\Users\\runneradmin\\1.lua")
+        vim.fn.readfile = orig_readfile
+
+        eq(
+          captured_forward,
+          "C:/Users/runneradmin/AppData/Local/Temp/1.lua",
+          "treats Windows drive-letter paths as absolute"
+        )
+        eq(captured, "C:\\Users\\runneradmin\\1.lua", "treats Windows backslash paths as absolute")
+        eq(result:find("local x = 1") ~= nil, true, "returns content for a Windows drive-letter path")
+        eq(backslash_result:find("return x") ~= nil, true, "returns content for a Windows backslash path")
+        package.loaded["briefing.context.file"] = nil
+      end
+      test_case()
+    end
+
+    -- treats UNC paths as absolute (no cwd prepended)
+    do
+      local test_case = function()
+        package.loaded["briefing.context.file"] = nil
+        file_resolver = require("briefing.context.file")
+
+        local captured
+        local orig_readfile = vim.fn.readfile
+        vim.fn.readfile = function(path)
+          captured = path
+          return { "local x = 1", "return x" }
+        end
+        local result = file_resolver.resolve("\\\\server\\share\\1.lua")
+        vim.fn.readfile = orig_readfile
+
+        eq(captured, "\\\\server\\share\\1.lua", "treats UNC paths as absolute")
+        eq(result:find("local x = 1") ~= nil, true, "returns content for a UNC path")
+        package.loaded["briefing.context.file"] = nil
+      end
+      test_case()
+    end
+
+    -- resolves relative paths against the cwd
+    do
+      local test_case = function()
+        package.loaded["briefing.context.file"] = nil
+        file_resolver = require("briefing.context.file")
+
+        local captured
+        local orig_readfile = vim.fn.readfile
+        vim.fn.readfile = function(path)
+          captured = path
+          return { "local x = 1", "return x" }
+        end
+        local result = file_resolver.resolve("lua/example.lua")
+        vim.fn.readfile = orig_readfile
+
+        eq(captured, vim.fn.getcwd() .. "/lua/example.lua", "resolves relative paths against the cwd")
+        eq(result:find("local x = 1") ~= nil, true, "returns content for a relative path")
+        package.loaded["briefing.context.file"] = nil
+      end
+      test_case()
+    end
+
     -- returns empty string and warns for a non-existent file
     do
       local test_case = function()

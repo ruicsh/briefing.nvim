@@ -92,9 +92,13 @@ function M.resolve(path)
 
   local display_path = M.unescape_path(path)
 
-  -- Resolve relative paths from the cwd
+  -- Resolve relative paths from the cwd. Windows absolute paths (drive
+  -- letter or UNC) do not start with "/", so match them explicitly.
   local abs_path = display_path
-  if display_path:sub(1, 1) ~= "/" then
+  local is_absolute = display_path:sub(1, 1) == "/"
+    or display_path:sub(1, 1) == "\\"
+    or display_path:match("^%a:[/\\]") ~= nil
+  if not is_absolute then
     abs_path = vim.fn.getcwd() .. "/" .. display_path
   end
 
