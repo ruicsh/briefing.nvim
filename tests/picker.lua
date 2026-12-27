@@ -1324,6 +1324,45 @@ return function(h)
         end
         test_case()
       end
+
+      -- triggers context autocomplete when cursor is after #partial
+      do
+        local test_case = function()
+          original_feedkeys = vim.api.nvim_feedkeys
+          original_get_current_buf = vim.api.nvim_get_current_buf
+          original_get_current_win = vim.api.nvim_get_current_win
+          original_win_get_cursor = vim.api.nvim_win_get_cursor
+          original_buf_get_lines = vim.api.nvim_buf_get_lines
+          vim.api.nvim_get_current_buf = function()
+            return 999
+          end
+          vim.api.nvim_get_current_win = function()
+            return 1
+          end
+          vim.bo = { [999] = { filetype = "briefing" } }
+          vim.api.nvim_win_get_cursor = function()
+            return { 1, 9 }
+          end
+          vim.api.nvim_buf_get_lines = function(_, _, _, _)
+            return { "Check #di" }
+          end
+
+          local fed_keys = nil
+          vim.api.nvim_feedkeys = function(keys, _, _)
+            fed_keys = keys
+          end
+
+          picker.on_tab()
+          eq(fed_keys, vim.keycode("<C-x><C-u>"), "triggers context autocomplete after #partial")
+          vim.api.nvim_feedkeys = original_feedkeys
+          vim.api.nvim_get_current_buf = original_get_current_buf
+          vim.api.nvim_get_current_win = original_get_current_win
+          vim.api.nvim_win_get_cursor = original_win_get_cursor
+          vim.api.nvim_buf_get_lines = original_buf_get_lines
+          vim.bo = real_bo
+        end
+        test_case()
+      end
     end
 
     -- get_file_pattern()
@@ -1383,6 +1422,156 @@ return function(h)
           eq(matched, false, "returns false when cursor is before pattern")
         end
         test_case()
+      end
+    end
+
+    -- get_context_pattern()
+    do
+      -- matches bare # at end of line
+      do
+        local test_case = function()
+          local line = "Check #"
+          local matched, start_col = picker.get_context_pattern(line, #line)
+          eq(matched, true, "matches bare # at end of line")
+          eq(start_col, 7, "matches bare # at end of line")
+        end
+        test_case()
+      end
+
+      -- matches #partial at end of line
+      do
+        local test_case = function()
+          local line = "Check #di"
+          local matched, start_col = picker.get_context_pattern(line, #line)
+          eq(matched, true, "matches #partial at end of line")
+          eq(start_col, 7, "matches #partial at end of line")
+        end
+        test_case()
+      end
+
+      -- matches #name:subpartial for names with suboptions
+      do
+        local test_case = function()
+          local line = "Check #diff:st"
+          local matched, start_col = picker.get_context_pattern(line, #line)
+          eq(matched, true, "matches #diff:st suboption partial")
+          eq(start_col, 7, "matches #diff:st suboption partial")
+        end
+        test_case()
+      end
+
+      -- does not match #file: (file picker owns it)
+      do
+        local test_case = function()
+          local line = "Check #file:"
+          local matched = picker.get_context_pattern(line, #line)
+          eq(matched, false, "does not match #file: (file picker owns it)")
+        end
+        test_case()
+      end
+
+      -- does not match #buffer: (buffer picker owns it)
+      do
+        local test_case = function()
+          local line = "Check #buffer:"
+          local matched = picker.get_context_pattern(line, #line)
+          eq(matched, false, "does not match #buffer: (buffer picker owns it)")
+        end
+        test_case()
+      end
+
+      -- does not match token glued to a word character
+      do
+        local test_case = function()
+          local line = "foo#di"
+          local matched = picker.get_context_pattern(line, #line)
+          eq(matched, false, "does not match token glued to a word")
+        end
+        test_case()
+      end
+
+      -- does not match suboption of a name that has none
+      do
+        local test_case = function()
+          local line = "Check #selection:"
+          local matched = picker.get_context_pattern(line, #line)
+          eq(matched, false, "does not match #selection: (no suboptions)")
+        end
+        test_case()
+      end
+    end
+
+    -- context_candidates()
+    do
+      local function words_of(base)
+        local words = {}
+        for _, item in ipairs(picker.context_candidates(base)) do
+          words[#words + 1] = item.word
+        end
+        return words
+      end
+
+      -- bare # lists every context variable
+      h.eq_deep(
+        words_of("#"),
+        { "#buffer", "#buffers", "#diagnostics", "#diff", "#file:", "#filepath", "#quickfix", "#selection" },
+        "bare # lists every context variable"
+      )
+
+      -- #d filters by prefix
+      h.eq_deep(words_of("#d"), { "#diagnostics", "#diff" }, "#d filters by prefix")
+
+      -- #diff: lists suboptions
+      h.eq_deep(
+        words_of("#diff:"),
+        { "#diff:buffer", "#diff:staged", "#diff:unstaged", "#diff:hunk" },
+        "#diff: lists suboptions"
+      )
+
+      -- #diff:s filters suboptions by prefix
+      h.eq_deep(words_of("#diff:s"), { "#diff:staged" }, "#diff:s filters suboptions by prefix")
+
+      -- #file: has no candidates (file picker owns it)
+      h.eq_deep(words_of("#file:"), {}, "#file: has no candidates")
+
+      -- unknown prefix has no candidates
+      h.eq_deep(words_of("#xyz"), {}, "#xyz has no candidates")
+
+      -- candidates carry menu descriptions
+      local candidates = picker.context_candidates("#d")
+      local first_candidate = candidates[1]
+      h.check(first_candidate ~= nil and first_candidate.menu ~= "", "candidates carry menu descriptions")
+    end
+
+    -- complete_context()
+    do
+      -- findstart returns the 0-based column of #
+      do
+        local original_get_current_line = vim.api.nvim_get_current_line
+        local original_win_get_cursor = vim.api.nvim_win_get_cursor
+        vim.api.nvim_get_current_line = function()
+          return "Check #di"
+        end
+        vim.api.nvim_win_get_cursor = function()
+          return { 1, 9 }
+        end
+        eq(picker.complete_context(1, ""), 6, "findstart returns 0-based column of #")
+        vim.api.nvim_get_current_line = original_get_current_line
+        vim.api.nvim_win_get_cursor = original_win_get_cursor
+      end
+
+      -- matches phase returns words with refresh=always
+      do
+        local result = picker.complete_context(0, "#d")
+        local words = type(result) == "table" and result.words or {}
+        eq(#words, 2, "matches phase returns matching candidates")
+        local first_word = words[1]
+        h.check(first_word ~= nil, "matches phase returns matching candidates")
+        if first_word then
+          eq(first_word.word, "#diagnostics", "matches phase returns matching candidates")
+        end
+        local refresh = type(result) == "table" and result.refresh or ""
+        eq(refresh, "always", "matches phase requests refresh on typing")
       end
     end
   end

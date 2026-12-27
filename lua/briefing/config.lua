@@ -169,7 +169,7 @@ local defaults = {
     send = { "<c-s>", "send", mode = "ni", desc = "send prompt to agent" },
     reset = { "<c-c>", "reset", mode = "ni", desc = "clear the buffer" },
     close = { "q", "close", mode = "n", desc = "close the window" },
-    picker = { "<Tab>", "picker", mode = "i", desc = "picker after :" },
+    picker = { "<Tab>", "picker", mode = "i", desc = "picker / autocomplete" },
     template = { "<c-t>", "template", mode = "ni", desc = "open template picker" },
   },
 

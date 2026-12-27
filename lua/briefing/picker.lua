@@ -74,6 +74,133 @@ function M.get_at_pattern(line, col)
   return "@", at_pos
 end
 
+---@class briefing.ContextCandidate
+---@field word string
+---@field menu string
+
+---@type briefing.ContextCandidate[]
+local context_names = {
+  { word = "#buffer", menu = "current buffer contents" },
+  { word = "#buffers", menu = "all listed buffers" },
+  { word = "#diagnostics", menu = "LSP diagnostics" },
+  { word = "#diff", menu = "git diff" },
+  { word = "#file:", menu = "file contents" },
+  { word = "#filepath", menu = "current file path" },
+  { word = "#quickfix", menu = "quickfix list" },
+  { word = "#selection", menu = "visual selection" },
+}
+
+---@type table<string, briefing.ContextCandidate[]>
+local context_suboptions = {
+  diagnostics = {
+    { word = "buffer", menu = "current buffer (default)" },
+    { word = "all", menu = "entire workspace" },
+  },
+  diff = {
+    { word = "buffer", menu = "current buffer changes (default)" },
+    { word = "staged", menu = "staged changes" },
+    { word = "unstaged", menu = "unstaged changes" },
+    { word = "hunk", menu = "hunk at cursor" },
+  },
+  filepath = {
+    { word = "absolute", menu = "absolute path" },
+  },
+}
+
+--- Check if the cursor is after a `#name` or `#name:sub` partial that
+--- context autocomplete can complete. `#file:` and `#buffer:` return
+--- false: the file/buffer pickers own those triggers.
+---@param line string  current line content
+---@param col integer  cursor column (0-indexed)
+---@return boolean matched
+---@return integer start_col  1-based index of `#`, or 0
+function M.get_context_pattern(line, col)
+  local before = line:sub(1, col)
+  local hash_pos = 0
+  for i = #before, 1, -1 do
+    if before:sub(i, i) == "#" then
+      hash_pos = i
+      break
+    end
+  end
+  if hash_pos == 0 then
+    return false, 0
+  end
+
+  if hash_pos > 1 then
+    local prev = before:sub(hash_pos - 1, hash_pos - 1)
+    local byte = prev:byte()
+    if prev:match("[%w_]") or prev == "#" or prev == "@" or prev == "/" or prev == "\\" or (byte and byte >= 128) then
+      return false, 0
+    end
+  end
+
+  local tail = before:sub(hash_pos + 1)
+  if tail == "" or tail:match("^[%a][%w_]*$") then
+    return true, hash_pos
+  end
+
+  local name = tail:match("^([%a][%w_]*):[%w_]*$")
+  if name and context_suboptions[name] then
+    return true, hash_pos
+  end
+
+  return false, 0
+end
+
+--- Completion candidates for a typed `#` partial (the completion base,
+--- e.g. `#d` or `#diff:st`). Returns full token words filtered by prefix.
+---@param base string
+---@return briefing.ContextCandidate[]
+function M.context_candidates(base)
+  local name = base:match("^#([%a][%w_]*):[%w_]*$")
+  if name and context_suboptions[name] then
+    local items = {}
+    for _, suboption in ipairs(context_suboptions[name]) do
+      local word = "#" .. name .. ":" .. suboption.word
+      if word:sub(1, #base) == base then
+        items[#items + 1] = { word = word, menu = suboption.menu }
+      end
+    end
+    return items
+  end
+
+  if base == "#" or base:match("^#[%a][%w_]*$") then
+    local items = {}
+    for _, candidate in ipairs(context_names) do
+      if candidate.word:sub(1, #base) == base then
+        items[#items + 1] = candidate
+      end
+    end
+    return items
+  end
+
+  return {}
+end
+
+---@class briefing.CompletionResult
+---@field words briefing.ContextCandidate[]
+---@field refresh string
+
+--- `completefunc` for `#` context autocomplete in briefing buffers.
+---@param findstart integer
+---@param base string
+---@return integer|briefing.CompletionResult
+function M.complete_context(findstart, base)
+  if findstart == 1 then
+    local line = vim.api.nvim_get_current_line()
+    local col = vim.api.nvim_win_get_cursor(0)[2]
+    local matched, start_col = M.get_context_pattern(line, col)
+    if not matched then
+      return -3
+    end
+    return start_col - 1
+  end
+
+  local words = M.context_candidates(base or "")
+  return { words = words, refresh = "always" }
+end
+
 --- Escape spaces in a path for token insertion (`\ ` is decoded on resolve).
 ---@param path string
 ---@return string
@@ -431,6 +558,12 @@ function M.on_tab()
   local at_pattern, at_col = M.get_at_pattern(line, col)
   if at_pattern then
     return M.open_picker({ type = "file", pattern = "@", start_col = at_col, line_nr = line_nr })
+  end
+
+  -- Then offer #context autocomplete
+  local is_context = M.get_context_pattern(line, col)
+  if is_context then
+    return vim.api.nvim_feedkeys(vim.keycode("<C-x><C-u>"), "n", true)
   end
 
   -- Fall back to normal tab behavior

@@ -18,6 +18,7 @@ local function get_or_create_buf()
   bufnr = vim.api.nvim_create_buf(false, true)
   vim.bo[bufnr].buftype = "nofile"
   vim.bo[bufnr].filetype = "briefing"
+  vim.bo[bufnr].completefunc = "v:lua.require'briefing.picker'.complete_context"
   vim.bo[bufnr].bufhidden = "hide"
   vim.bo[bufnr].swapfile = false
 
