@@ -3,10 +3,10 @@ local M = {}
 --- A named keymap entry for the briefing window.
 --- Set a keymap to `false` in your config to disable it entirely.
 ---@class briefing.Keymap
----@field [1] string          lhs – the key sequence to bind
----@field [2] string|fun()    action name ("send" | "close" | "reset") or a custom function
----@field mode? string        mode characters concatenated (e.g. "ni" for normal + insert). Default: "n"
----@field desc? string        human-readable description shown in which-key / :map
+---@field [1] string            lhs – the key sequence to bind
+---@field [2] string|fun()      action name ("send" | "close" | "reset") or a custom function
+---@field mode? string|string[]  mode characters concatenated (e.g. "ni" for normal + insert), or a list of modes. Default: "n"
+---@field desc? string          human-readable description shown in which-key / :map
 
 --- Footer configuration for the briefing window border.
 ---@class briefing.Footer
@@ -14,9 +14,9 @@ local M = {}
 ---@field pos? "left"|"center"|"right"   footer alignment (default: "center")
 
 ---@class briefing.Window.Opts
----@field config? fun(win_config: vim.api.keyset.win_config)  called just before the window opens; mutate the table to override any option
----@field wo? vim.wo   window-local option overrides applied after the defaults
----@field bo? vim.bo   buffer-local option overrides applied after the defaults
+---@field config? fun(win_config: table)  called just before the window opens; mutate the table to override any option
+---@field wo? table   window-local option overrides applied after the defaults
+---@field bo? table   buffer-local option overrides applied after the defaults
 ---@field width? number    window width – values 0–1 are treated as a fraction of the editor width
 ---@field height? number   window height – values 0–1 are treated as a fraction of the editor height
 ---@field width_positional? number  window width when using cursor positioning (default: 60)
@@ -30,7 +30,7 @@ local M = {}
 
 --- Adapter configuration for the briefing send action.
 ---@class briefing.Adapter
----@field name string|table  built-in adapter name ("sidekick" | "callback") or a custom adapter table
+---@field name? string|table  built-in adapter name ("sidekick" | "callback") or a custom adapter table
 ---@field callback? fun(resolved_text: string)  called by the callback adapter with the fully resolved prompt
 ---@field sidekick? briefing.SidekickAdapterConfig
 
@@ -38,74 +38,89 @@ local M = {}
 ---@class briefing.SidekickAdapterConfig
 ---@field tool? string          sidekick CLI tool name to target (e.g. "opencode"). nil uses the active session.
 ---@field submit? boolean       submit the prompt automatically after appending (default: true)
+
+--- Full briefing configuration, as stored after setup() merges user opts over the defaults.
 ---@class briefing.Config
+---@field debug boolean
+---@field adapter briefing.Adapter
+---@field window briefing.Window.Opts
+---@field keymaps table<string, briefing.Keymap|false>
+
+--- User-facing setup() options: every field optional, deep-merged over the defaults.
+---@class briefing.SetupOpts
+---@field debug? boolean
+---@field adapter? briefing.Adapter
+---@field window? briefing.Window.Opts
+---@field keymaps? table<string, briefing.Keymap|false>
+
+---@type briefing.Config
 local defaults = {
-	--- Enable debug logging via vim.notify (WARN level).
-	--- Messages are prefixed with "Briefing [debug]:".
-	--- Default: false
-	---@type boolean
-	debug = false,
+  --- Enable debug logging via vim.notify (WARN level).
+  --- Messages are prefixed with "Briefing [debug]:".
+  --- Default: false
+  ---@type boolean
+  debug = false,
 
-	---@type briefing.Adapter
-	adapter = {
-		--- Built-in adapter to use: "sidekick" (default) or "callback".
-		--- May also be a table implementing the adapter interface ({ send = fun(...) }).
-		name = "sidekick",
+  ---@type briefing.Adapter
+  adapter = {
+    --- Built-in adapter to use: "sidekick" (default) or "callback".
+    --- May also be a table implementing the adapter interface ({ send = fun(...) }).
+    name = "sidekick",
 
-		--- Called by the callback adapter with the fully resolved prompt text.
-		--- Default (nil): copies the prompt to the system clipboard.
-		callback = nil,
+    --- Called by the callback adapter with the fully resolved prompt text.
+    --- Default (nil): copies the prompt to the system clipboard.
+    callback = nil,
 
-		--- Options for the sidekick adapter.
-		sidekick = {
-			--- sidekick CLI tool to target when sending the prompt.
-			--- Set to a tool name (e.g. "opencode", "claude") to always send to that tool.
-			--- Default (nil): sends to whichever sidekick session is currently active.
-			---@type string?
-			tool = nil,
+    --- Options for the sidekick adapter.
+    sidekick = {
+      --- sidekick CLI tool to target when sending the prompt.
+      --- Set to a tool name (e.g. "opencode", "claude") to always send to that tool.
+      --- Default (nil): sends to whichever sidekick session is currently active.
+      ---@type string?
+      tool = nil,
 
-			--- Automatically submit the prompt after appending it to the tool input.
-			--- Set to false to only append without submitting (useful for review before send).
-			--- Default: true
-			---@type boolean
-			submit = true,
-		},
-	},
+      --- Automatically submit the prompt after appending it to the tool input.
+      --- Set to false to only append without submitting (useful for review before send).
+      --- Default: true
+      ---@type boolean
+      submit = true,
+    },
+  },
 
-	---@type briefing.Window.Opts
-	window = {
-		config = nil,
-		wo = {},
-		bo = {},
-		width = 100,
-		height = 0.6,
-		width_positional = 0.4,
-		height_positional = 0.3,
-		border = "rounded",
-		border_positional = "none",
-		title = " Briefing ",
-		title_pos = "center",
-		footer = {},
-		position = "smart",
-	},
+  ---@type briefing.Window.Opts
+  window = {
+    config = nil,
+    wo = {},
+    bo = {},
+    width = 100,
+    height = 0.6,
+    width_positional = 0.4,
+    height_positional = 0.3,
+    border = "rounded",
+    border_positional = "none",
+    title = " Briefing ",
+    title_pos = "center",
+    footer = {},
+    position = "smart",
+  },
 
-	--- Named keymaps for the briefing window.
-	--- Set any entry to `false` to disable that binding.
-	---@type table<string, briefing.Keymap|false>
-	keymaps = {
-		send = { "<c-s>", "send", mode = "ni", desc = "send prompt to agent" },
-		reset = { "<c-x>", "reset", mode = "ni", desc = "clear the buffer" },
-		close = { "q", "close", mode = "n", desc = "close the window" },
-		picker = { "<Tab>", "picker", mode = "i", desc = "picker after :" },
-	},
+  --- Named keymaps for the briefing window.
+  --- Set any entry to `false` to disable that binding.
+  ---@type table<string, briefing.Keymap|false>
+  keymaps = {
+    send = { "<c-s>", "send", mode = "ni", desc = "send prompt to agent" },
+    reset = { "<c-x>", "reset", mode = "ni", desc = "clear the buffer" },
+    close = { "q", "close", mode = "n", desc = "close the window" },
+    picker = { "<Tab>", "picker", mode = "i", desc = "picker after :" },
+  },
 }
 
 ---@type briefing.Config
-M.options = {}
+M.options = vim.deepcopy(defaults)
 
----@param opts? briefing.Config
+---@param opts? briefing.SetupOpts
 function M.setup(opts)
-	M.options = vim.tbl_deep_extend("force", defaults, opts or {})
+  M.options = vim.tbl_deep_extend("force", defaults, opts or {})
 end
 
 -- Initialize with defaults
