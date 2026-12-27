@@ -30,10 +30,15 @@ end
 ---@param total number
 ---@return integer
 local function resolve_dim(value, total)
+  local max_dim = math.max(1, total)
+  local result
   if value > 0 and value <= 1 then
-    return math.floor(total * value)
+    result = math.max(1, math.min(max_dim, math.floor(total * value)))
+  else
+    result = math.max(1, math.min(max_dim, math.floor(value)))
   end
-  return math.floor(value)
+  ---@cast result integer
+  return result
 end
 
 --- Build the footer string from the active keymaps config.
@@ -44,7 +49,7 @@ local function build_footer()
     return nil
   end
 
-  local display_order = { "send", "reset", "close" }
+  local display_order = { "send", "reset", "template", "close" }
   local parts = {}
   for _, name in ipairs(display_order) do
     local km = config.options.keymaps[name]
@@ -115,21 +120,21 @@ local function build_win_config(is_positional)
       relative = "cursor"
       row = offset + 1 -- Position below cursor with gap
       col = 0
-      border = opts.border
+      border = opts.border_positional or opts.border
       dlog("build_win_config: positioning BELOW cursor with offset, row=" .. row)
     elseif space_above >= height + offset then
       -- Not enough space below, place above cursor with offset
       relative = "cursor"
       row = -height - offset -- Position above cursor with gap
       col = 0
-      border = opts.border
+      border = opts.border_positional or opts.border
       dlog("build_win_config: positioning ABOVE cursor with offset, row=" .. row)
     else
       -- Not enough space either way, fall back to centered (but keep smaller dims)
       relative = "editor"
       row = math.floor((vim.o.lines - height) / 2)
       col = math.floor((vim.o.columns - width) / 2)
-      border = opts.border
+      border = opts.border_positional or opts.border
       dlog("build_win_config: FALLBACK to centered due to insufficient space, row=" .. row)
     end
   else
@@ -173,19 +178,64 @@ local actions = {
     require("briefing").close()
   end,
   reset = function()
-    local bufnr = vim.t.briefing_bufnr
-    if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, {})
-    end
+    M.reset()
   end,
   picker = function()
     require("briefing.picker").on_tab()
   end,
+  template = function()
+    require("briefing.picker").open_templates()
+  end,
 }
+
+--- Clear the briefing buffer for the current tab (draft discarded).
+function M.reset()
+  local bufnr = vim.t.briefing_bufnr
+  if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, {})
+  end
+end
+
+--- Replace the current tab's briefing buffer content with a named template.
+---@param name string
+---@return boolean ok
+function M.apply_template(name)
+  local entry = config.find_template(name)
+  if not entry then
+    vim.notify("Briefing: template not found: " .. name, vim.log.levels.WARN)
+    return false
+  end
+
+  local bufnr = vim.t.briefing_bufnr
+  if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
+    vim.notify("Briefing: no briefing buffer in this tab; open Briefing first", vim.log.levels.WARN)
+    return false
+  end
+
+  local lines = vim.split(entry.content, "\n", { plain = true })
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+
+  local winid = vim.t.briefing_winid
+  if winid and vim.api.nvim_win_is_valid(winid) then
+    vim.api.nvim_win_set_cursor(winid, { #lines, #lines[#lines] })
+    if vim.api.nvim_get_current_win() == winid then
+      vim.cmd("startinsert")
+    end
+  end
+  return true
+end
 
 --- Set buffer-local keymaps from the named keymaps config.
 ---@param bufnr integer
 local function set_keymaps(bufnr)
+  -- Remove maps installed by a previous open so disabled/changed entries
+  -- in the current config do not linger on the buffer.
+  local previous = vim.b[bufnr].briefing_managed_keymaps or {}
+  for _, entry in ipairs(previous) do
+    pcall(vim.keymap.del, entry.mode, entry.lhs, { buffer = bufnr })
+  end
+  local managed = {}
+
   for name, km in pairs(config.options.keymaps) do
     if km ~= false then
       local lhs = km[1]
@@ -217,20 +267,24 @@ local function set_keymaps(bufnr)
         nowait = true,
         desc = km.desc or ("Briefing " .. name),
       })
+      managed[#managed + 1] = { lhs = lhs, mode = modes }
 
       ::continue::
     end
   end
+
+  vim.b[bufnr].briefing_managed_keymaps = managed
 end
 
 --- Visual mode state captured at open() time for restoration in close().
 ---@class VisualState
 ---@field anchor string|nil  "line,col" format
 ---@field cursor string|nil  "line,col" format
----@field screen_row integer|nil  screen row position for window positioning
 
 --- Capture visual selection state if currently in visual mode.
---- Yanks the selection to register z for later resolution.
+--- Yanks the selection, stores it in tab vars for #selection, and restores
+--- register z so the user's register is not clobbered. A non-visual open
+--- clears any previously captured selection.
 ---@return VisualState
 local function capture_visual_state()
   local mode = vim.api.nvim_get_mode().mode
@@ -239,27 +293,34 @@ local function capture_visual_state()
 
   if not visual_modes[mode] then
     dlog("capture_visual_state: not in visual mode, mode=" .. mode)
-    return { anchor = nil, cursor = nil, screen_row = nil }
+    vim.t.briefing_selection = nil
+    vim.t.briefing_selection_lang = nil
+    vim.t.briefing_selection_tabstop = nil
+    return { anchor = nil, cursor = nil }
   end
 
   dlog("capture_visual_state: in visual mode, mode=" .. mode)
 
-  -- Capture screen position BEFORE yanking (yank exits visual mode)
-  local screen_row = vim.fn.screenrow()
-  dlog("capture_visual_state: captured screen_row=" .. screen_row)
-
-  -- Yank to register z for resolve
-  vim.cmd('normal! "zY')
+  -- Yank via register z, then restore the user's previous z content/type.
+  local saved_z = vim.fn.getreg("z")
+  local saved_z_type = vim.fn.getregtype("z")
+  vim.cmd('normal! "zy')
+  local captured = vim.fn.getreg("z")
+  pcall(vim.fn.setreg, "z", saved_z, saved_z_type)
 
   -- Capture positions for close restoration
   local anchor = vim.fn.getpos("v")
   local cursor = vim.fn.getpos(".")
 
-  -- Capture source filetype for selection resolution
+  -- Capture source details for selection resolution
   local current_buf = vim.api.nvim_get_current_buf()
-  vim.t.briefing_prev_filetype = vim.bo[current_buf].filetype or ""
+  local filetype = vim.bo[current_buf].filetype or ""
+  vim.t.briefing_prev_filetype = filetype
+  vim.t.briefing_selection = captured
+  vim.t.briefing_selection_lang = filetype
+  vim.t.briefing_selection_tabstop = vim.bo[current_buf].tabstop
 
-  local result = { anchor = nil, cursor = nil, screen_row = screen_row }
+  local result = { anchor = nil, cursor = nil }
   if anchor[2] > 0 and cursor[2] > 0 then
     result.anchor = anchor[2] .. "," .. anchor[3]
     result.cursor = cursor[2] .. "," .. cursor[3]
@@ -298,25 +359,58 @@ local function restore_visual_selection(winid, prev_mode, vis_state)
   end
 end
 
---- Open (or focus) the briefing floating window.
-function M.open()
-  local bufnr = get_or_create_buf()
-
-  -- If the window is already open, just focus it
-  local winid = vim.t.briefing_winid
-  if winid and vim.api.nvim_win_is_valid(winid) then
-    vim.api.nvim_set_current_win(winid)
-    return
+--- Insert lines without destroying an existing draft: replace when the
+--- buffer is empty, otherwise append after a blank separator line.
+---@param bufnr integer
+---@param lines string[]
+---@return integer first_line  1-based line number of the first inserted line
+local function insert_lines(bufnr, lines)
+  local existing = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local empty = true
+  for _, line in ipairs(existing) do
+    if line:match("^%s*$") == nil then
+      empty = false
+    end
   end
 
-  -- Remember the caller's window and mode so close() can restore them
-  vim.t.briefing_prev_winid = vim.api.nvim_get_current_win()
-  vim.t.briefing_prev_mode = vim.api.nvim_get_mode().mode
+  if empty then
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+    return 1
+  end
+
+  local to_add = { "" }
+  for _, line in ipairs(lines) do
+    to_add[#to_add + 1] = line
+  end
+  vim.api.nvim_buf_set_lines(bufnr, #existing, -1, false, to_add)
+  return #existing + 2
+end
+
+--- Open (or focus) the briefing floating window.
+---@param opts? briefing.OpenOpts
+function M.open(opts)
+  local bufnr = get_or_create_buf()
+
+  local existing_winid = vim.t.briefing_winid
+  local has_existing = existing_winid ~= nil and vim.api.nvim_win_is_valid(existing_winid)
+  local current_win = vim.api.nvim_get_current_win()
+  local invoking_from_briefing = has_existing and current_win == existing_winid
+
+  -- Remember the caller's window/mode/buffer so close() can restore them.
+  -- When re-invoking from the briefing window itself, keep the stored state.
+  if not invoking_from_briefing then
+    vim.t.briefing_prev_winid = current_win
+    vim.t.briefing_prev_mode = vim.api.nvim_get_mode().mode
+    vim.t.briefing_prev_bufnr = vim.api.nvim_win_get_buf(current_win)
+  end
 
   -- Capture visual selection state if in visual mode
-  local vis_state = capture_visual_state()
-  vim.t.briefing_prev_vis_anchor = vis_state.anchor
-  vim.t.briefing_prev_vis_cursor = vis_state.cursor
+  local vis_state = { anchor = nil, cursor = nil }
+  if not invoking_from_briefing then
+    vis_state = capture_visual_state()
+    vim.t.briefing_prev_vis_anchor = vis_state.anchor
+    vim.t.briefing_prev_vis_cursor = vis_state.cursor
+  end
 
   -- Detect positional context (selection, git hunks, etc.)
   local is_positional = vis_state.anchor ~= nil
@@ -324,7 +418,7 @@ function M.open()
   local fugitive_ctx = nil
   local codediff_ctx = nil
 
-  if not is_positional then
+  if not is_positional and not invoking_from_briefing then
     local prev_winid = vim.t.briefing_prev_winid
     local fugitive = require("briefing.context.fugitive")
     fugitive_ctx = prev_winid and fugitive.get_context(prev_winid) or nil
@@ -341,40 +435,65 @@ function M.open()
   end
   dlog("open: final is_positional=" .. tostring(is_positional))
 
-  -- Build win_config and allow the user callback to mutate it
-  local wc = build_win_config(is_positional)
-  if config.options.window.config then
-    config.options.window.config(wc)
+  -- Explicit content/template opts win over auto-inserted context tokens.
+  ---@type string[]|nil
+  local explicit_lines = nil
+  if opts and opts.content ~= nil then
+    explicit_lines = vim.split(opts.content, "\n", { plain = true })
+  elseif opts and opts.template ~= nil then
+    local entry = config.find_template(opts.template)
+    if entry then
+      explicit_lines = vim.split(entry.content, "\n", { plain = true })
+    else
+      vim.notify("Briefing: template not found: " .. opts.template, vim.log.levels.WARN)
+    end
   end
 
-  -- Open the floating window
-  winid = vim.api.nvim_open_win(bufnr, true, wc)
-  vim.t.briefing_winid = winid
+  local winid
+  if has_existing then
+    winid = existing_winid
+    vim.api.nvim_set_current_win(winid)
+  else
+    -- Build win_config and allow the user callback to mutate it
+    local wc = build_win_config(is_positional)
+    if config.options.window.config then
+      config.options.window.config(wc)
+    end
 
-  -- Window-local options tuned for prose writing (defaults)
-  vim.wo[winid].wrap = true
-  vim.wo[winid].linebreak = true
-  vim.wo[winid].number = true
-  vim.wo[winid].relativenumber = false
-  vim.wo[winid].signcolumn = "no"
-  vim.wo[winid].list = false
+    -- Open the floating window
+    winid = vim.api.nvim_open_win(bufnr, true, wc)
+    vim.t.briefing_winid = winid
 
-  -- Apply user window-option overrides
-  local wo = config.options.window.wo or {}
-  for k, v in pairs(wo) do
-    vim.wo[winid][k] = v
+    -- Window-local options tuned for prose writing (defaults)
+    vim.wo[winid].wrap = true
+    vim.wo[winid].linebreak = true
+    vim.wo[winid].number = true
+    vim.wo[winid].relativenumber = false
+    vim.wo[winid].signcolumn = "no"
+    vim.wo[winid].list = false
+
+    -- Apply user window-option overrides
+    local wo = config.options.window.wo or {}
+    for k, v in pairs(wo) do
+      vim.wo[winid][k] = v
+    end
+
+    -- Apply user buffer-option overrides
+    local bo = config.options.window.bo or {}
+    for k, v in pairs(bo) do
+      vim.bo[bufnr][k] = v
+    end
+
+    set_keymaps(bufnr)
   end
 
-  -- Apply user buffer-option overrides
-  local bo = config.options.window.bo or {}
-  for k, v in pairs(bo) do
-    vim.bo[bufnr][k] = v
-  end
-
-  set_keymaps(bufnr)
-
-  -- If opened from visual mode, auto-insert descriptive text and #selection token
-  if vis_state.anchor then
+  -- Explicit opts replace the buffer; auto-inserted tokens preserve drafts.
+  if explicit_lines then
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, explicit_lines)
+    vim.api.nvim_win_set_cursor(winid, { #explicit_lines, #explicit_lines[#explicit_lines] })
+    vim.cmd("startinsert")
+  elseif vis_state.anchor then
+    -- Auto-insert descriptive text and #selection token (append if a draft exists)
     local prev_winid = vim.t.briefing_prev_winid
     local bufname = prev_winid and vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(prev_winid)) or ""
     local lines
@@ -383,33 +502,33 @@ function M.open()
     else
       lines = { "#selection", "", "" }
     end
-    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
-    vim.api.nvim_win_set_cursor(winid, { #lines, 0 })
+    local first_line = insert_lines(bufnr, lines)
+    vim.api.nvim_win_set_cursor(winid, { first_line + #lines - 1, 0 })
     vim.cmd("startinsert")
   elseif fugitive_ctx then
     -- Insert appropriate token based on fugitive context
+    local lines = nil
     if fugitive_ctx.type == "hunk" then
       -- On a diff/hunk line - insert #diff:hunk to get just this hunk
-      -- The diff resolver will use the prev_winid to figure out which file and line
-      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "#diff:hunk", "", "" })
-      vim.api.nvim_win_set_cursor(winid, { 3, 0 })
+      lines = { "#diff:hunk", "", "" }
     elseif fugitive_ctx.type == "file" then
       -- On a filename line - insert #diff:<filename> to get whole file diff
-      local token = "#diff:" .. fugitive_ctx.path
-      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { token, "", "" })
-      vim.api.nvim_win_set_cursor(winid, { 3, 0 })
+      lines = { "#diff:" .. fugitive_ctx.path, "", "" }
     elseif fugitive_ctx.type == "diff" then
-      -- On a git diff buffer but not on a hunk line - insert #diff to get whole diff
-      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "#diff", "", "" })
-      vim.api.nvim_win_set_cursor(winid, { 3, 0 })
-    else
-      vim.cmd("startinsert")
+      -- On a git diff buffer but not on a hunk line - insert #diff
+      lines = { "#diff", "", "" }
     end
+    if lines then
+      local first_line = insert_lines(bufnr, lines)
+      vim.api.nvim_win_set_cursor(winid, { first_line + #lines - 1, 0 })
+    end
+    vim.cmd("startinsert")
   elseif codediff_ctx then
     -- Insert #diff:hunk for codediff context
-    -- The diff resolver will use the prev_winid to extract the hunk
-    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "#diff:hunk", "", "" })
-    vim.api.nvim_win_set_cursor(winid, { 3, 0 })
+    local lines = { "#diff:hunk", "", "" }
+    local first_line = insert_lines(bufnr, lines)
+    vim.api.nvim_win_set_cursor(winid, { first_line + #lines - 1, 0 })
+    vim.cmd("startinsert")
   else
     vim.cmd("startinsert")
   end
@@ -433,6 +552,7 @@ function M.close()
 
   vim.t.briefing_prev_winid = nil
   vim.t.briefing_prev_mode = nil
+  vim.t.briefing_prev_bufnr = nil
   vim.t.briefing_prev_vis_anchor = nil
   vim.t.briefing_prev_vis_cursor = nil
   vim.t.briefing_prev_filetype = nil

@@ -2,20 +2,37 @@ local M = {}
 
 --- Return the configured adapter module.
 --- Resolves adapter.name: "callback", "sidekick", or a custom adapter table.
+--- Unknown names notify and fall back to the callback adapter.
 ---@return table  adapter module with a send() function
 function M.get()
   local cfg = require("briefing.config").options
-  local name = cfg.adapter.name
+  local adapter_cfg = type(cfg.adapter) == "table" and cfg.adapter or {}
+  local name = adapter_cfg.name
 
   if type(name) == "table" then
-    return name
+    if type(name.send) == "function" then
+      return name
+    end
+    vim.notify("Briefing: custom adapter table has no send() function; falling back to callback", vim.log.levels.ERROR)
+    return require("briefing.adapter.callback")
   end
 
   if name == "sidekick" then
     return require("briefing.adapter.sidekick")
   end
 
-  -- Default: callback
+  if name == "callback" then
+    return require("briefing.adapter.callback")
+  end
+
+  if name ~= nil then
+    vim.notify(
+      ('Briefing: unknown adapter %q (expected "sidekick", "callback", or a custom adapter table); falling back to callback'):format(
+        tostring(name)
+      ),
+      vim.log.levels.ERROR
+    )
+  end
   return require("briefing.adapter.callback")
 end
 
@@ -24,8 +41,9 @@ end
 ---@param raw_text string   the prompt as typed by the user
 ---@param tokens briefing.Token[]  parsed tokens from context.parse()
 ---@param prev_winid? integer  window handle active before briefing opened
+---@return boolean ok  false when the adapter reported failure (window stays open)
 function M.send(raw_text, tokens, prev_winid)
-  M.get().send(raw_text, tokens, prev_winid)
+  return M.get().send(raw_text, tokens, prev_winid) ~= false
 end
 
 return M

@@ -557,6 +557,54 @@ return function(h)
       test_case()
     end
 
+    -- maps original-side cursor line to the modified file line
+    do
+      local test_case = function()
+        package.loaded["briefing.context.codediff"] = nil
+        codediff = require("briefing.context.codediff")
+        clear_codediff_mock()
+        test_bufnr = create_test_buffer({
+          "l1",
+          "l2",
+          "l3",
+          "l4",
+          "l5",
+          "l6",
+          "l7",
+          "l8",
+          "l9",
+          "l10",
+          "l11",
+          "l12",
+        }, "/path/to/file.lua", "lua")
+        test_winid = create_test_window(test_bufnr)
+        vim.api.nvim_win_set_cursor(test_winid, { 6, 0 })
+
+        mock_codediff_lifecycle({
+          original_bufnr = test_bufnr,
+          modified_bufnr = 99999,
+          modified_path = "lua/file.lua",
+          original_path = "lua/original.lua",
+          stored_diff_result = {
+            changes = {
+              {
+                original = { start_line = 5, end_line = 7 },
+                modified = { start_line = 10, end_line = 12 },
+              },
+            },
+          },
+        })
+
+        local filename, file_line = codediff.get_file_info_for_hunk(test_winid)
+        eq(filename, "lua/file.lua", "maps original-side cursor to modified line")
+        eq(file_line, 11, "maps original-side cursor to modified line")
+        cleanup(test_bufnr, test_winid)
+        package.loaded["briefing.context.codediff"] = nil
+        clear_codediff_mock()
+      end
+      test_case()
+    end
+
     -- returns nil when both paths are empty
     do
       local test_case = function()

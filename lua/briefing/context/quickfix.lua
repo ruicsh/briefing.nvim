@@ -1,5 +1,7 @@
 local M = {}
 
+local util = require("briefing.context.util")
+
 --- Resolve the `#quickfix` context variable.
 --- Inlines the current quickfix list as a structured text block.
 ---@return string
@@ -11,21 +13,14 @@ function M.resolve()
     return ""
   end
 
-  local cwd = vim.fn.getcwd():gsub("/$", "")
-
   local lines = { ("Quickfix (%d items)"):format(#qf) }
   for _, item in ipairs(qf) do
     -- Resolve buffer name
     local fname = ""
     if item.bufnr and item.bufnr > 0 then
       fname = vim.api.nvim_buf_get_name(item.bufnr)
-      if fname ~= "" and fname:sub(1, #cwd + 1) == cwd .. "/" then
-        fname = fname:sub(#cwd + 2)
-      end
     end
-    if fname == "" then
-      fname = "[No Name]"
-    end
+    fname = util.relative_path(fname)
 
     local lnum = item.lnum or 0
     local col = item.col or 0

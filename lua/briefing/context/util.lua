@@ -1,5 +1,91 @@
 local M = {}
 
+local MAX_CONTENT_BYTES = 200000
+
+--- Return `winid` when it is a valid window, else 0 (current window).
+---@param winid? integer
+---@return integer
+function M.win_or_current(winid)
+  if winid and winid ~= 0 and vim.api.nvim_win_is_valid(winid) then
+    return winid
+  end
+  return 0
+end
+
+--- Whether a buffer is a briefing buffer (by handle or filetype).
+---@param bufnr integer
+---@return boolean
+function M.is_briefing_buf(bufnr)
+  if not vim.api.nvim_buf_is_valid(bufnr) then
+    return false
+  end
+  return bufnr == vim.t.briefing_bufnr or vim.bo[bufnr].filetype == "briefing"
+end
+
+--- Resolve the source buffer for context tokens: the buffer in `winid`, else
+--- the buffer captured when briefing opened, else the current buffer —
+--- never the briefing buffer itself. Returns nil when no source remains.
+---@param winid? integer
+---@return integer|nil
+function M.source_bufnr(winid)
+  if winid and winid ~= 0 and vim.api.nvim_win_is_valid(winid) then
+    local bufnr = vim.api.nvim_win_get_buf(winid)
+    if not M.is_briefing_buf(bufnr) then
+      return bufnr
+    end
+  end
+
+  local stored = vim.t.briefing_prev_bufnr
+  if stored and vim.api.nvim_buf_is_valid(stored) and not M.is_briefing_buf(stored) then
+    return stored
+  end
+
+  local current = vim.api.nvim_get_current_buf()
+  if not M.is_briefing_buf(current) then
+    return current
+  end
+
+  return nil
+end
+
+--- Wrap content in a fenced code block whose fence is longer than any
+--- backtick run inside the content, so embedded fences cannot break out.
+---@param lang string
+---@param content string
+---@return string
+function M.fenced(lang, content)
+  local longest = 0
+  for run in content:gmatch("`+") do
+    longest = math.max(longest, #run)
+  end
+  local fence = string.rep("`", math.max(3, longest + 1))
+  return fence .. lang .. "\n" .. content .. "\n" .. fence
+end
+
+--- Truncate lines to at most `max_bytes` of joined content.
+---@param lines string[]
+---@param max_bytes? integer
+---@return string[] lines
+---@return boolean truncated
+function M.truncate_lines(lines, max_bytes)
+  local limit = max_bytes or MAX_CONTENT_BYTES
+  local out = {}
+  local bytes = 0
+  for _, line in ipairs(lines) do
+    if bytes + #line > limit then
+      local room = limit - bytes
+      if room > 0 then
+        out[#out + 1] = line:sub(1, room)
+      end
+      out[#out + 1] = "... [truncated by briefing.nvim]"
+      return out, true
+    end
+    out[#out + 1] = line
+    bytes = bytes + #line + 1
+  end
+  return out, false
+end
+
 --- Return the filetype of a buffer as a fenced code block language tag.
 --- Falls back to an empty string when there is no recognised filetype.
 ---@param bufnr integer
@@ -38,9 +124,10 @@ function M.format_buf_content(bufnr)
   local lang = M.buf_lang(bufnr)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local line_count = #lines
-  local content = table.concat(lines, "\n")
+  local kept = M.truncate_lines(lines)
+  local content = table.concat(kept, "\n")
 
-  return ("File: %s (lines 1-%d)\n```%s\n%s\n```"):format(path, line_count, lang, content)
+  return ("File: %s (lines 1-%d)\n%s"):format(path, line_count, M.fenced(lang, content))
 end
 
 return M

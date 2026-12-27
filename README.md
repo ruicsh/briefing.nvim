@@ -16,7 +16,7 @@ briefing.nvim opens a floating window for composing natural language prompts enr
 ## Requirements
 
 - Neovim >= 0.10
-- [folke/snacks.nvim](https://github.com/folke/snacks.nvim) — picker backend
+- [folke/snacks.nvim](https://github.com/folke/snacks.nvim) — optional, picker backend (everything else works without it)
 - [folke/sidekick.nvim](https://github.com/folke/sidekick.nvim) — optional, for the sidekick adapter
 
 ## Installation
@@ -115,7 +115,7 @@ Resources are explicit references to external content. Type `@` then `<tab>` to 
 | ----------------- | -------------------------------------------------------------------------------- |
 | `@<file-path>`    | Attach a specific file                                                           |
 | `@<folder-path>`  | Attach all files in a directory                                                  |
-| `http(s)://<url>` | Reference a URL (translated to the agent's web fetch tool; no `@` prefix needed) |
+| `http(s)://<url>` | Reference a URL (left in the prompt for the agent to fetch; no `@` prefix needed) |
 
 ## Picker
 
@@ -223,7 +223,10 @@ local defaults = {
     -- width / height: absolute integers, or 0–1 as a fraction of the editor size
     width = 100,
     height = 0.6,
+    width_positional = 0.4,
+    height_positional = 0.3,
     border = "rounded",
+    border_positional = "none",
     title = " Briefing ",
     title_pos = "center", ---@type "left"|"center"|"right"
     ---@type briefing.Footer
@@ -231,6 +234,7 @@ local defaults = {
       enabled = true,                  -- show keymap hint footer on the border
       pos = "center",                  ---@type "left"|"center"|"right"
     },
+    position = "smart",                ---@type "center"|"cursor"|"smart"
   },
 
   --- Named keymaps for the briefing window.
@@ -242,8 +246,12 @@ local defaults = {
     send        = { "<c-s>", "send",        mode = "ni", desc = "send prompt to agent" },
     reset       = { "<c-x>", "reset",       mode = "ni", desc = "clear the buffer" },
     close       = { "q",     "close",       mode = "n",  desc = "close the window" },
-    picker      = { "<tab>", "picker",      mode = "i",  desc = "open picker" },
+    picker      = { "<tab>", "picker",      mode = "i",  desc = "picker after :" },
+    template    = { "<c-t>", "template",    mode = "ni", desc = "open template picker" },
   },
+
+  ---@type briefing.Template[]
+  templates = {},
 }
 ```
 
@@ -277,7 +285,7 @@ Requires `folke/sidekick.nvim` to be installed and configured.
 
 ### `callback`
 
-Resolves all tokens into plain text and passes the result to a callback function. The default callback copies the prompt to the system clipboard.
+Resolves all tokens into plain text and passes the result to a callback function. The default callback copies the prompt to the system clipboard (`+` register) — note clipboard managers may sync that content elsewhere.
 
 ````lua
 require("briefing").setup({

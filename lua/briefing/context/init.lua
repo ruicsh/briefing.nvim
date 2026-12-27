@@ -6,23 +6,102 @@ local M = {}
 ---@field name string      token name, e.g. "buffer", "diagnostics"
 ---@field suboption? string  optional suboption, e.g. "diff", "all"
 ---@field raw string       the original token text, e.g. "#diff:buffer"
+---@field first? integer   1-based byte index of the token start (from parse)
+---@field last? integer    1-based byte index of the token end, inclusive
+
+--- A token/@ref may start after punctuation, but not after a word character
+--- (so `foo#buffer` and `user@example.com` are not tokens).
+---@param text string
+---@param pos integer  1-based index of the token start
+---@return boolean
+local function at_start_boundary(text, pos)
+  if pos <= 1 then
+    return true
+  end
+  local ch = text:sub(pos - 1, pos - 1)
+  if ch:match("[%w_]") or ch == "#" or ch == "@" or ch == "/" or ch == "\\" then
+    return false
+  end
+  local byte = ch:byte()
+  return not (byte and byte >= 128)
+end
+
+--- A token may end before punctuation (`#buffer.`, `#file:a.lua,`), but not
+--- before a word character or `-` (`#buffer-foo` is one identifier-like word).
+---@param text string
+---@param pos integer  1-based index of the first char after the token
+---@return boolean
+local function at_end_boundary(text, pos)
+  if pos > #text then
+    return true
+  end
+  local ch = text:sub(pos, pos)
+  if ch:match("[%w_]") or ch == "-" or ch == "\\" then
+    return false
+  end
+  local byte = ch:byte()
+  return not (byte and byte >= 128)
+end
+
+--- Whether byte position `pos` lies inside a URL in `text` — i.e. the
+--- whitespace-delimited word containing it contains `//` before `pos`
+--- (covers `https://…/#frag`, `https://…/@path`, `www.…/@path`).
+---@param text string
+---@param pos integer  1-based index to test
+---@return boolean
+local function in_url(text, pos)
+  local word_start = pos
+  while word_start > 1 and text:sub(word_start - 1, word_start - 1):match("%s") == nil do
+    word_start = word_start - 1
+  end
+  local prefix = text:sub(word_start, pos - 1)
+  return prefix:find("//", 1, true) ~= nil
+end
+
+--- Scan a suboption/path tail: word chars plus `./_~^-`, including `\ `
+--- escapes (the picker emits those for paths containing spaces).
+---@param s string  text starting at the tail
+---@return string tail
+---@return integer length  bytes consumed
+local function scan_tail(s)
+  local i = 1
+  while i <= #s do
+    local ch = s:sub(i, i)
+    if ch == "\\" and s:sub(i + 1, i + 1) == " " then
+      i = i + 2
+    elseif ch:match("[%w%./_~^%-]") then
+      i = i + 1
+    else
+      break
+    end
+  end
+  return s:sub(1, i - 1), i - 1
+end
+
+--- Strip trailing sentence periods (`foo.lua...` -> `foo.lua`), keeping a
+--- bare `..` or trailing `/..` parent segment intact.
+---@param tail string
+---@return string
+---@return integer trimmed  number of bytes removed
+local function trim_trailing_dots(tail)
+  local trimmed = 0
+  while #tail > 2 and tail:sub(-1) == "." and tail:sub(-3, -1) ~= "/.." do
+    tail = tail:sub(1, -2)
+    trimmed = trimmed + 1
+  end
+  return tail, trimmed
+end
 
 --- Convert @path references to #file:path format.
 --- Matches @ followed by a file path (must contain / or . to distinguish from mentions).
 ---@param text string
 ---@return string
 function M.preprocess_at_refs(text)
-  -- Match @path where path contains at least one / or . (file paths, not mentions)
-  -- Must be preceded by whitespace or start of line
-  -- Must be followed by whitespace or end of line
+  -- Match @path where the path contains at least one / or . (file paths, not
+  -- mentions). The @ must not touch a word character or sit inside a URL,
+  -- and the path must end at a token boundary (punctuation is allowed).
   local result = text
 
-  -- Pattern explanation:
-  -- ([%s\n]) = capture group 1: whitespace or newline before @
-  -- @ = literal @
-  -- ([a-zA-Z0-9_./-]+) = capture group 2: the path (letters, numbers, underscores, dots, slashes, hyphens)
-  -- (?=.) = lookahead to ensure there's at least one . or / in the path
-  -- [%s\n]? = optional whitespace or newline after
   local pos = 1
   while pos <= #result do
     -- Find next @
@@ -31,39 +110,36 @@ function M.preprocess_at_refs(text)
       break
     end
 
-    -- Check character before @: must be start-of-string, newline, or space
-    local before = at_pos > 1 and result:sub(at_pos - 1, at_pos - 1) or nil
-    if before ~= nil and before ~= " " and before ~= "\t" and before ~= "\n" then
+    if not at_start_boundary(result, at_pos) or in_url(result, at_pos) then
       pos = at_pos + 1
       goto continue_pre
     end
 
-    -- Match the path after @
-    local after = result:sub(at_pos + 1)
-    local path = after:match("^([a-zA-Z0-9_./-]+)")
-    if not path then
+    -- Match the path after @ (must contain / or . to look like a path)
+    local path = scan_tail(result:sub(at_pos + 1))
+    if path == "" then
       pos = at_pos + 1
       goto continue_pre
     end
+    local trimmed_path, trimmed = trim_trailing_dots(path)
+    path = trimmed_path
 
-    -- Check if it looks like a file path (has / or .)
     if not path:find("[./]") then
       pos = at_pos + 1
       goto continue_pre
     end
 
-    -- Check character after path: must be end-of-string, newline, or space
+    -- Character after the (trimmed) path must be a valid token boundary.
     local after_path_pos = at_pos + 1 + #path
-    local after_path = result:sub(after_path_pos, after_path_pos)
-    if after_path ~= "" and after_path ~= " " and after_path ~= "\t" and after_path ~= "\n" then
+    if trimmed == 0 and not at_end_boundary(result, after_path_pos) then
       pos = at_pos + 1
       goto continue_pre
     end
 
-    -- Replace @path with #file:path
+    -- Replace @path with #file:path, leaving any trimmed period behind.
     result = result:sub(1, at_pos - 1) .. "#file:" .. path .. result:sub(after_path_pos)
 
-    pos = at_pos + 7 + #path -- Skip past #file: + path
+    pos = at_pos + 6 + #path -- First unconsumed char after `#file:` + path
 
     ::continue_pre::
   end
@@ -72,8 +148,8 @@ function M.preprocess_at_refs(text)
 end
 
 --- Parse all `#name` and `#name:suboption` tokens from a text string.
---- Tokens must be preceded by whitespace or start-of-line, and followed by
---- whitespace or end-of-line (so e.g. "foo#bar" is not a token).
+--- Tokens must not touch a word character on either side (so e.g.
+--- "foo#bar" is not a token, but "#buffer." in a sentence is).
 ---@param text string
 ---@return briefing.Token[]
 function M.parse(text)
@@ -86,9 +162,7 @@ function M.parse(text)
       break
     end
 
-    -- Check the character before `#`: must be start-of-string, newline, or space
-    local before = hash_pos > 1 and text:sub(hash_pos - 1, hash_pos - 1) or nil
-    if before ~= nil and before ~= " " and before ~= "\t" and before ~= "\n" then
+    if not at_start_boundary(text, hash_pos) or in_url(text, hash_pos) then
       pos = hash_pos + 1
       goto continue
     end
@@ -101,28 +175,30 @@ function M.parse(text)
       goto continue
     end
 
-    -- Optionally match `:suboption`
+    -- Optionally match `:suboption` (path/revspec tail, trailing "." trimmed)
     local suboption = nil
     local token_end = hash_pos + #name -- points to last char of name
-    local colon_rest = (rest or ""):match("^:([%w%./_%-]*)")
-    if colon_rest ~= nil then
-      suboption = colon_rest ~= "" and colon_rest or nil
-      token_end = token_end + 1 + #(colon_rest or "")
+    local has_colon = (rest or ""):sub(1, 1) == ":"
+    if has_colon then
+      local tail = scan_tail((rest or ""):sub(2))
+      tail = trim_trailing_dots(tail)
+      suboption = tail ~= "" and tail or nil
+      token_end = token_end + 1 + #tail
     end
 
-    -- Check the character after the token: must be end-of-string, newline, or space
-    local after_token = text:sub(token_end + 1, token_end + 1)
-    if after_token ~= "" and after_token ~= " " and after_token ~= "\t" and after_token ~= "\n" then
+    if not at_end_boundary(text, token_end + 1) then
       pos = hash_pos + 1
       goto continue
     end
 
-    local raw_token = "#" .. name .. (suboption and (":" .. suboption) or (colon_rest ~= nil and ":" or ""))
+    local raw_token = "#" .. name .. (suboption and (":" .. suboption) or (has_colon and ":" or ""))
     tokens[#tokens + 1] = {
       type = "context",
       name = name,
       suboption = suboption,
       raw = raw_token,
+      first = hash_pos,
+      last = token_end,
     }
 
     pos = token_end + 1
@@ -130,6 +206,18 @@ function M.parse(text)
   end
 
   return tokens
+end
+
+--- Substitute every token in `text`, left to right, in one pass over the
+--- original text. Replacement text is never rescanned, so token-like text
+--- inside resolved content stays literal, and `%` in replacements is safe
+--- (unlike `string.gsub` replacement strings).
+---@param text string
+---@param tokens briefing.Token[]  tokens in parse order
+---@param replace fun(token: briefing.Token): string|nil  nil leaves the raw token
+---@return string
+function M.substitute(text, tokens, replace)
+  return require("briefing.context.substitute").substitute(text, tokens, replace)
 end
 
 --- Resolve a single token to its text content.

@@ -1,13 +1,19 @@
 local M = {}
 
+--- Options for open().
+---@class briefing.OpenOpts
+---@field template? string  name of a configured template to preload
+---@field content? string   literal content to preload (wins over template)
+
 ---@param opts? briefing.SetupOpts
 function M.setup(opts)
   require("briefing.config").setup(opts)
 end
 
 --- Open (or focus) the briefing floating window.
-function M.open()
-  require("briefing.ui").open()
+---@param opts? briefing.OpenOpts
+function M.open(opts)
+  require("briefing.ui").open(opts)
 end
 
 --- Close the briefing floating window (content persists).
@@ -15,8 +21,21 @@ function M.close()
   require("briefing.ui").close()
 end
 
+--- Clear the briefing buffer in the current tab.
+function M.reset()
+  require("briefing.ui").reset()
+end
+
+--- Replace the current tab's briefing buffer with a named template.
+---@param name string
+---@return boolean ok
+function M.apply_template(name)
+  return require("briefing.ui").apply_template(name)
+end
+
 --- Send the current buffer contents to the configured adapter, then close the window.
 --- Context tokens (e.g. `#buffer`) are resolved or translated before sending.
+--- The window stays open when sending fails.
 function M.send()
   local ui = require("briefing.ui")
   local text = ui.get_text()
@@ -38,7 +57,14 @@ function M.send()
   text = context.preprocess_at_refs(text)
 
   local tokens = context.parse(text)
-  require("briefing.adapter").send(text, tokens, prev_winid)
+  local ok, result = pcall(require("briefing.adapter").send, text, tokens, prev_winid)
+  if not ok then
+    vim.notify("Briefing: failed to send prompt: " .. tostring(result), vim.log.levels.ERROR)
+    return
+  end
+  if result == false then
+    return
+  end
   M.close()
 end
 

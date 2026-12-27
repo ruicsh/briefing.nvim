@@ -9,19 +9,10 @@ local M = {}
 ---@return string  fully resolved prompt text
 local function resolve_text(raw_text, tokens, prev_winid)
   local context = require("briefing.context")
-  local result = raw_text
-
-  for _, token in ipairs(tokens) do
-    local resolved = context.resolve(token, prev_winid)
-    if resolved ~= nil then
-      -- Replace the first (and only) occurrence of the raw token.
-      -- Escape magic pattern characters in the token literal.
-      local escaped = token.raw:gsub("([%(%)%.%%%+%-%*%?%[%^%$])", "%%%1")
-      result = result:gsub(escaped, resolved, 1)
-    end
-  end
-
-  return result
+  local substitute = require("briefing.context.substitute").substitute
+  return substitute(raw_text, tokens, function(token)
+    return context.resolve(token, prev_winid)
+  end)
 end
 
 --- Send the resolved prompt via the callback adapter.
@@ -36,7 +27,7 @@ function M.send(raw_text, tokens, prev_winid)
   -- Check if resolved text is empty or contains only whitespace
   if resolved:match("^%s*$") then
     vim.notify("Briefing: prompt is empty after resolving tokens", vim.log.levels.WARN)
-    return
+    return false
   end
 
   local cfg = require("briefing.config").options
@@ -48,6 +39,7 @@ function M.send(raw_text, tokens, prev_winid)
     vim.fn.setreg("+", resolved)
     vim.notify("Briefing: prompt copied to clipboard", vim.log.levels.INFO)
   end
+  return true
 end
 
 return M

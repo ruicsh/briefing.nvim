@@ -48,13 +48,22 @@ end
 ---@param out table
 local function adapter_check(out)
   out.start("adapter")
-  local name = require("briefing.config").options.adapter.name
+  local adapter_cfg = require("briefing.config").options.adapter
+  local name = type(adapter_cfg) == "table" and adapter_cfg.name or nil
   if type(name) == "table" then
-    out.ok("a custom adapter table is configured; sidekick.nvim is not required")
+    if type(name.send) == "function" then
+      out.ok("a custom adapter table is configured; sidekick.nvim is not required")
+    else
+      out.error("a custom adapter table is configured but has no send() function")
+    end
     return
   end
-  if name ~= "sidekick" then
-    out.ok(string.format("adapter %q configured; sidekick.nvim is not required", tostring(name)))
+  if name == "callback" then
+    out.ok('adapter "callback" configured; sidekick.nvim is not required')
+    return
+  end
+  if name ~= "sidekick" and name ~= nil then
+    out.warn(string.format('unknown adapter %q; expected "sidekick", "callback", or a custom table', tostring(name)))
     return
   end
   local ok = pcall(require, "sidekick.cli")

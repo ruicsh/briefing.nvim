@@ -71,7 +71,7 @@ local function translate_token(token, prev_winid, tool)
     if tool == "opencode" then
       local refs = {}
       for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-        if vim.bo[bufnr].buflisted then
+        if vim.bo[bufnr].buflisted and vim.bo[bufnr].buftype == "" and vim.bo[bufnr].filetype ~= "briefing" then
           local path = vim.api.nvim_buf_get_name(bufnr)
           if path and path ~= "" then
             table.insert(refs, "@" .. vim.fn.fnamemodify(path, ":."))
@@ -87,7 +87,7 @@ local function translate_token(token, prev_winid, tool)
   -- Translate #file:path to @{path} for opencode
   if token.name == "file" and token.suboption then
     if tool == "opencode" then
-      return "@" .. token.suboption
+      return "@" .. require("briefing.context.file").unescape_path(token.suboption)
     end
   end
 
@@ -104,25 +104,17 @@ local function translate(raw_text, tokens, prev_winid)
   local context = require("briefing.context")
   local cfg = require("briefing.config").options
   local tool = cfg.adapter.sidekick and cfg.adapter.sidekick.tool
-  local result = raw_text
 
   dlog("translate: token_count=" .. #tokens .. " raw_text(80)=" .. raw_text:sub(1, 80):gsub("\n", "\\n"))
 
-  for _, token in ipairs(tokens) do
-    local escaped = token.raw:gsub("([%(%)%.%%%+%-%*%?%[%^%$])", "%%%1")
+  local substitute = require("briefing.context.substitute").substitute
+  return substitute(raw_text, tokens, function(token)
     local translated = translate_token(token, prev_winid, tool)
-
-    if translated then
-      result = result:gsub(escaped, translated, 1)
-    else
-      local resolved = context.resolve(token, prev_winid)
-      if resolved ~= nil then
-        result = result:gsub(escaped, resolved, 1)
-      end
+    if translated ~= nil then
+      return translated
     end
-  end
-
-  return result
+    return context.resolve(token, prev_winid)
+  end)
 end
 
 --- Send the prompt through sidekick.nvim.
@@ -133,7 +125,7 @@ function M.send(raw_text, tokens, prev_winid)
   local ok, sidekick_cli = pcall(require, "sidekick.cli")
   if not ok then
     vim.notify("Briefing: sidekick.nvim is not installed", vim.log.levels.ERROR)
-    return
+    return false
   end
 
   local cfg = require("briefing.config").options
@@ -143,10 +135,14 @@ function M.send(raw_text, tokens, prev_winid)
   -- Check if translated text is empty or contains only whitespace
   if translated:match("^%s*$") then
     vim.notify("Briefing: prompt is empty after resolving tokens", vim.log.levels.WARN)
-    return
+    return false
   end
 
   local text = to_text(translated)
+  if #text == 0 then
+    vim.notify("Briefing: sidekick.text is unavailable; cannot send prompt", vim.log.levels.ERROR)
+    return false
+  end
   local tool = sidekick_cfg.tool
 
   local ok_state, State = pcall(require, "sidekick.cli.state")
@@ -164,18 +160,19 @@ function M.send(raw_text, tokens, prev_winid)
         show = true,
         focus = false,
       })
-      return
+      return true
     end
 
     -- No local session is running. Pre-create one and send directly.
     if precreate_session(tool) then
       sidekick_cli.send({ text = text, name = tool, submit = sidekick_cfg.submit })
-      return
+      return true
     end
   end
 
   -- Fallback: send directly
   sidekick_cli.send({ text = text, name = tool, submit = sidekick_cfg.submit })
+  return true
 end
 
 return M

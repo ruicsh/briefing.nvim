@@ -19,8 +19,8 @@ local M = {}
 ---@field bo? table   buffer-local option overrides applied after the defaults
 ---@field width? number    window width – values 0–1 are treated as a fraction of the editor width
 ---@field height? number   window height – values 0–1 are treated as a fraction of the editor height
----@field width_positional? number  window width when using cursor positioning (default: 60)
----@field height_positional? number  window height when using cursor positioning (default: 0.3)
+---@field width_positional? number  window width when using cursor positioning (default: 0.4, a fraction)
+---@field height_positional? number  window height when using cursor positioning (default: 0.3, a fraction)
 ---@field border? string   border style passed to nvim_open_win
 ---@field border_positional? string  border style for positional windows (default: "none")
 ---@field title? string    window title
@@ -39,12 +39,19 @@ local M = {}
 ---@field tool? string          sidekick CLI tool name to target (e.g. "opencode"). nil uses the active session.
 ---@field submit? boolean       submit the prompt automatically after appending (default: true)
 
+--- A named prompt template.
+---@class briefing.Template
+---@field name string
+---@field description? string
+---@field content string
+
 --- Full briefing configuration, as stored after setup() merges user opts over the defaults.
 ---@class briefing.Config
 ---@field debug boolean
 ---@field adapter briefing.Adapter
 ---@field window briefing.Window.Opts
 ---@field keymaps table<string, briefing.Keymap|false>
+---@field templates briefing.Template[]
 
 --- User-facing setup() options: every field optional, deep-merged over the defaults.
 ---@class briefing.SetupOpts
@@ -52,10 +59,11 @@ local M = {}
 ---@field adapter? briefing.Adapter
 ---@field window? briefing.Window.Opts
 ---@field keymaps? table<string, briefing.Keymap|false>
+---@field templates? briefing.Template[]
 
 ---@type briefing.Config
 local defaults = {
-  --- Enable debug logging via vim.notify (WARN level).
+  --- Enable debug logging to :messages (via echom).
   --- Messages are prefixed with "Briefing [debug]:".
   --- Default: false
   ---@type boolean
@@ -100,7 +108,10 @@ local defaults = {
     border_positional = "none",
     title = " Briefing ",
     title_pos = "center",
-    footer = {},
+    footer = {
+      enabled = true,
+      pos = "center",
+    },
     position = "smart",
   },
 
@@ -112,7 +123,11 @@ local defaults = {
     reset = { "<c-x>", "reset", mode = "ni", desc = "clear the buffer" },
     close = { "q", "close", mode = "n", desc = "close the window" },
     picker = { "<Tab>", "picker", mode = "i", desc = "picker after :" },
+    template = { "<c-t>", "template", mode = "ni", desc = "open template picker" },
   },
+
+  ---@type briefing.Template[]
+  templates = {},
 }
 
 ---@type briefing.Config
@@ -125,5 +140,17 @@ end
 
 -- Initialize with defaults
 M.setup()
+
+--- Find a configured template by name.
+---@param name string
+---@return briefing.Template|nil
+function M.find_template(name)
+  for _, template in ipairs(M.options.templates or {}) do
+    if template.name == name then
+      return template
+    end
+  end
+  return nil
+end
 
 return M

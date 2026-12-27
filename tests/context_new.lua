@@ -184,8 +184,8 @@ return function(h)
           notified_level = level
         end
 
-        -- Clear register z
-        vim.fn.setreg("z", "")
+        -- Clear captured selection
+        vim.t.briefing_selection = nil
 
         local result = selection_resolver.resolve()
 
@@ -198,8 +198,8 @@ return function(h)
         if test_bufnr and vim.api.nvim_buf_is_valid(test_bufnr) then
           vim.api.nvim_buf_delete(test_bufnr, { force = true })
         end
-        -- Clear register z
-        vim.fn.setreg("z", "")
+        -- Clear captured selection
+        vim.t.briefing_selection = nil
         vim.t.briefing_prev_filetype = nil
         package.loaded["briefing.context.selection"] = nil
       end
@@ -233,8 +233,8 @@ return function(h)
         vim.t.briefing_prev_vis_anchor = nil
         vim.t.briefing_prev_vis_cursor = nil
         vim.t.briefing_prev_filetype = "lua"
-        -- Set register z with simulated selection content
-        vim.fn.setreg("z", "local a = 1\nlocal b = 2")
+        -- Set captured selection with simulated selection content
+        vim.t.briefing_selection = "local a = 1\nlocal b = 2"
 
         local result = selection_resolver.resolve()
         eq(result:find("```lua") ~= nil, true, "returns selected content wrapped in a fenced code block")
@@ -245,8 +245,8 @@ return function(h)
         if test_bufnr and vim.api.nvim_buf_is_valid(test_bufnr) then
           vim.api.nvim_buf_delete(test_bufnr, { force = true })
         end
-        -- Clear register z
-        vim.fn.setreg("z", "")
+        -- Clear captured selection
+        vim.t.briefing_selection = nil
         vim.t.briefing_prev_filetype = nil
         package.loaded["briefing.context.selection"] = nil
       end
@@ -280,7 +280,7 @@ return function(h)
         vim.t.briefing_prev_vis_anchor = nil
         vim.t.briefing_prev_vis_cursor = nil
         vim.t.briefing_prev_filetype = "lua"
-        vim.fn.setreg("z", "local a = 1")
+        vim.t.briefing_selection = "local a = 1"
 
         local result = selection_resolver.resolve()
         eq(result:find("```lua") ~= nil, true, "includes the filetype in the fenced code block header")
@@ -290,8 +290,8 @@ return function(h)
         if test_bufnr and vim.api.nvim_buf_is_valid(test_bufnr) then
           vim.api.nvim_buf_delete(test_bufnr, { force = true })
         end
-        -- Clear register z
-        vim.fn.setreg("z", "")
+        -- Clear captured selection
+        vim.t.briefing_selection = nil
         vim.t.briefing_prev_filetype = nil
         package.loaded["briefing.context.selection"] = nil
       end
@@ -326,7 +326,7 @@ return function(h)
         vim.t.briefing_prev_vis_cursor = nil
         vim.t.briefing_prev_filetype = "lua"
         -- Yank adds a trailing newline, verify it's stripped
-        vim.fn.setreg("z", "local a = 1\n")
+        vim.t.briefing_selection = "local a = 1\n"
 
         local result = selection_resolver.resolve()
         -- Should have exactly one newline (between header and content) plus closing fence
@@ -337,8 +337,8 @@ return function(h)
         if test_bufnr and vim.api.nvim_buf_is_valid(test_bufnr) then
           vim.api.nvim_buf_delete(test_bufnr, { force = true })
         end
-        -- Clear register z
-        vim.fn.setreg("z", "")
+        -- Clear captured selection
+        vim.t.briefing_selection = nil
         vim.t.briefing_prev_filetype = nil
         package.loaded["briefing.context.selection"] = nil
       end
@@ -372,7 +372,7 @@ return function(h)
         vim.t.briefing_prev_vis_anchor = nil
         vim.t.briefing_prev_vis_cursor = nil
         vim.t.briefing_prev_filetype = "lua"
-        vim.fn.setreg("z", "line one\nline two\nline three")
+        vim.t.briefing_selection = "line one\nline two\nline three"
 
         local result = selection_resolver.resolve()
         eq(result:find("line one") ~= nil, true, "handles multi-line selection")
@@ -384,8 +384,8 @@ return function(h)
         if test_bufnr and vim.api.nvim_buf_is_valid(test_bufnr) then
           vim.api.nvim_buf_delete(test_bufnr, { force = true })
         end
-        -- Clear register z
-        vim.fn.setreg("z", "")
+        -- Clear captured selection
+        vim.t.briefing_selection = nil
         vim.t.briefing_prev_filetype = nil
         package.loaded["briefing.context.selection"] = nil
       end

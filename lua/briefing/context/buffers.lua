@@ -2,16 +2,19 @@ local M = {}
 
 local util = require("briefing.context.util")
 
+local MAX_TOTAL_BYTES = 500000
+
 --- Resolve the `#buffers` context variable.
 --- Inlines the content of all listed buffers (non-empty, non-briefing buffers).
 ---@return string
 function M.resolve()
   local all_bufs = vim.api.nvim_list_bufs()
   local outputs = {}
+  local total_bytes = 0
 
   for _, bufnr in ipairs(all_bufs) do
-    -- Filter: buffer must be listed
-    if not vim.bo[bufnr].buflisted then
+    -- Filter: listed, normal (non-terminal/help/etc.) buffers only
+    if not vim.bo[bufnr].buflisted or vim.bo[bufnr].buftype ~= "" then
       goto continue
     end
 
@@ -28,7 +31,12 @@ function M.resolve()
 
     local formatted = util.format_buf_content(bufnr)
     if formatted then
+      if total_bytes + #formatted > MAX_TOTAL_BYTES and #outputs > 0 then
+        table.insert(outputs, "... [truncated by briefing.nvim]")
+        break
+      end
       table.insert(outputs, formatted)
+      total_bytes = total_bytes + #formatted
     end
 
     ::continue::

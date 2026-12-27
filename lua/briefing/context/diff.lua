@@ -1,14 +1,33 @@
 local M = {}
 
 local dlog = require("briefing.log").dlog
+local util = require("briefing.context.util")
+
+---@class briefing.SystemObj
+---@field wait fun(self: briefing.SystemObj, timeout?: integer): table|nil
 
 --- Run a git command and return (stdout, ok).
---- `ok` is false when the exit code is non-zero.
+--- `ok` is false when git is unavailable, times out, or exits non-zero.
 ---@param args string[]
 ---@return string stdout
 ---@return boolean ok
 local function git(args)
-  local completed = vim.system(args, { text = true }):wait()
+  if vim.fn.executable(args[1]) ~= 1 then
+    return args[1] .. " not found in PATH", false
+  end
+  local ok, obj = pcall(vim.system, args, { text = true })
+  ---@cast obj briefing.SystemObj
+  if not ok then
+    return tostring(obj), false
+  end
+  local completed = obj:wait(10000)
+  if not completed then
+    return "git timed out", false
+  end
+  -- `git diff --no-index` exits 1 when differences are found; that is success.
+  if completed.code == 1 and vim.tbl_contains(args, "--no-index") then
+    return (completed.stdout or ""), true
+  end
   if completed.code ~= 0 then
     return (completed.stderr or ""), false
   end
@@ -22,76 +41,72 @@ local function wrap_diff(output)
   if output == "" then
     return ""
   end
-  return "```diff\n" .. output .. "\n```"
+  return util.fenced("diff", output)
 end
 
 --- Get the cursor line number (1-based) from the specified window.
 ---@param winid? integer Window handle (defaults to current window)
 ---@return integer
 local function get_cursor_line(winid)
-  local win = winid or 0
-  if win ~= 0 and not vim.api.nvim_win_is_valid(win) then
-    win = 0
-  end
-  return vim.api.nvim_win_get_cursor(win)[1]
+  return vim.api.nvim_win_get_cursor(util.win_or_current(winid))[1]
 end
 
 --- Get the buffer number from the specified window.
 ---@param winid? integer Window handle (defaults to current window)
 ---@return integer
 local function get_win_buf(winid)
-  local win = winid or 0
-  if win ~= 0 and not vim.api.nvim_win_is_valid(win) then
-    win = 0
-  end
-  return vim.api.nvim_win_get_buf(win)
+  return vim.api.nvim_win_get_buf(util.win_or_current(winid))
 end
 
 --- Extract a single hunk from git diff output based on line number.
 ---@param diff_output string
 ---@param cursor_line integer
+---@param coord? "new"|"old"  which side's line numbers `cursor_line` uses (default "new")
 ---@return string
-local function extract_hunk_from_diff(diff_output, cursor_line)
+local function extract_hunk_from_diff(diff_output, cursor_line, coord)
   local lines = vim.split(diff_output, "\n", { plain = true })
   local result = {}
-  local in_target_hunk = false
-  local found_target_hunk = false
   local headers = {}
+  local in_hunk = false
+  local in_target = false
+  local found = false
 
   for _, line in ipairs(lines) do
-    -- Hunk header format: @@ -start,count +start,count @@
-    local old_start, _, new_start, new_count = line:match("^@@ %-(%d+),?(%d*) %+(%d+),?(%d*) @@")
-
-    if old_start then
-      -- Calculate the range this hunk covers in the new file
-      new_start = tonumber(new_start) or 0
-      new_count = tonumber(new_count) or 1
-      local hunk_end = new_start + new_count - 1
-
-      -- Check if cursor is in this hunk
-      if cursor_line >= new_start and cursor_line <= hunk_end then
-        in_target_hunk = true
-        found_target_hunk = true
-        -- Add collected headers first
-        for _, header in ipairs(headers) do
-          result[#result + 1] = header
-        end
-        result[#result + 1] = line
-      elseif in_target_hunk then
-        -- We've moved past the target hunk
+    if line:match("^diff %-%-git") then
+      if in_target then
         break
       end
-    elseif in_target_hunk then
-      result[#result + 1] = line
+      headers = { line }
+      in_hunk = false
     else
-      -- Collect file headers until we find the right hunk
-      if line:match("^---") or line:match("^%+%+%+") or line:match("^diff %-%-git") then
+      -- Hunk header format: @@ -start,count +start,count @@
+      local old_start, old_count, new_start, new_count = line:match("^@@ %-(%d+),?(%d*) %+(%d+),?(%d*) @@")
+      if old_start then
+        if in_target then
+          break
+        end
+        in_hunk = true
+        local start = tonumber(coord == "old" and old_start or new_start) or 0
+        local count = tonumber(coord == "old" and old_count or new_count) or 1
+        if cursor_line >= start and cursor_line <= start + count - 1 then
+          in_target = true
+          found = true
+          for _, header in ipairs(headers) do
+            result[#result + 1] = header
+          end
+          result[#result + 1] = line
+        end
+      elseif in_target then
+        result[#result + 1] = line
+      elseif not in_hunk then
+        -- File header block (index, ---/+++ , mode lines) before the hunks.
         headers[#headers + 1] = line
       end
+      -- Body lines of a non-target hunk are skipped.
     end
   end
 
-  if not found_target_hunk then
+  if not found then
     return ""
   end
 
@@ -107,54 +122,54 @@ local function extract_hunk_from_git_diff_buffer(source_winid)
   local cursor_line = get_cursor_line(source_winid)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
 
-  local result = {}
-  local in_target_hunk = false
-  local found_target_hunk = false
-  local file_headers = {}
-  local current_buffer_line = 0
-
-  for _, line in ipairs(lines) do
-    current_buffer_line = current_buffer_line + 1
-
-    -- Check for file-level headers
+  -- Index hunk headers and file (diff --git) boundaries, then pick the
+  -- hunk whose buffer-line span contains the cursor.
+  local hunk_starts = {}
+  local file_starts = {}
+  for index, line in ipairs(lines) do
     if line:match("^diff %-%-git") then
-      -- New file diff section starts
-      if in_target_hunk then
-        break
-      end
-      file_headers = { line }
-    elseif line:match("^---") or line:match("^%+%+%+") or line:match("^index ") then
-      file_headers[#file_headers + 1] = line
-    elseif in_target_hunk then
-      -- We're collecting the target hunk - check for end markers
-      if line:match("^@@ ") or line:match("^diff %-%-git") then
-        break
-      end
-      result[#result + 1] = line
-    else
-      -- Hunk header format: @@ -start,count +start,count @@
-      local is_hunk_header = line:match("^@@ %-(%d+),?(%d*) %+(%d+),?(%d*) @@")
-
-      if is_hunk_header then
-        -- Check if cursor is on or after this hunk header line in the buffer
-        if cursor_line >= current_buffer_line then
-          in_target_hunk = true
-          found_target_hunk = true
-          -- Add collected file headers first
-          for _, header in ipairs(file_headers) do
-            result[#result + 1] = header
-          end
-          result[#result + 1] = line
-        end
-      end
+      file_starts[#file_starts + 1] = index
+    elseif line:match("^@@ %-(%d+),?(%d*) %+(%d+),?(%d*) @@") then
+      hunk_starts[#hunk_starts + 1] = index
     end
   end
 
-  if not found_target_hunk then
-    return ""
+  for hunk_index, start_line in ipairs(hunk_starts) do
+    local boundary = hunk_starts[hunk_index + 1] or (#lines + 1)
+    for _, file_start in ipairs(file_starts) do
+      if file_start > start_line and file_start < boundary then
+        boundary = file_start
+      end
+    end
+
+    if cursor_line >= start_line and cursor_line < boundary then
+      local header_start = 1
+      for _, file_start in ipairs(file_starts) do
+        if file_start <= start_line then
+          header_start = file_start
+        end
+      end
+
+      -- File headers run from the diff --git line to this file's first hunk.
+      local first_hunk = start_line
+      for _, hunk_start in ipairs(hunk_starts) do
+        if hunk_start >= header_start and hunk_start < first_hunk then
+          first_hunk = hunk_start
+        end
+      end
+
+      local out = {}
+      for index = header_start, first_hunk - 1 do
+        out[#out + 1] = lines[index]
+      end
+      for index = start_line, boundary - 1 do
+        out[#out + 1] = lines[index]
+      end
+      return table.concat(out, "\n")
+    end
   end
 
-  return table.concat(result, "\n")
+  return ""
 end
 
 --- Get hunk from a git diff buffer (filetype "git").
@@ -181,6 +196,45 @@ local function get_git_filetype_diff(source_winid)
   return wrap_diff(diff_content)
 end
 
+--- Extract the hunk at `line` from a file's diff, trying unstaged then staged.
+---@param filename string
+---@param line integer
+---@return string
+local function git_hunk_for_file(filename, line)
+  local saw_output = false
+  local any_failure = false
+  local last_error = ""
+  local arg_sets = {
+    { "git", "diff", "-U3", "--", filename },
+    { "git", "diff", "--cached", "-U3", "--", filename },
+  }
+
+  for _, args in ipairs(arg_sets) do
+    local out, ok = git(args)
+    if ok and out ~= "" then
+      saw_output = true
+      local hunk = extract_hunk_from_diff(out, line)
+      if hunk ~= "" then
+        return wrap_diff(hunk)
+      end
+    elseif not ok then
+      any_failure = true
+      last_error = out
+    end
+  end
+
+  if not saw_output then
+    if any_failure then
+      vim.notify("Briefing: #diff:hunk — git diff failed: " .. last_error, vim.log.levels.WARN)
+    else
+      vim.notify("Briefing: #diff:hunk — no changes found in " .. filename, vim.log.levels.WARN)
+    end
+  else
+    vim.notify("Briefing: #diff:hunk — cursor not in any hunk at line " .. line, vim.log.levels.WARN)
+  end
+  return ""
+end
+
 --- Get hunk using git diff for the file at cursor position.
 ---@param source_winid integer Window handle for the source window
 ---@return string
@@ -195,68 +249,76 @@ local function get_git_hunk(source_winid)
   local filename = vim.fn.fnamemodify(bufname, ":.")
   local cursor_line = get_cursor_line(source_winid)
 
-  -- Use git diff with context lines to get hunks
-  local out, ok = git({ "git", "diff", "-U3", "--", filename })
-  if not ok then
-    -- Try staged if unstaged fails or is empty
-    out, ok = git({ "git", "diff", "--cached", "-U3", "--", filename })
-    if not ok then
-      vim.notify("Briefing: #diff:hunk — git diff failed: " .. out, vim.log.levels.WARN)
-      return ""
-    end
-  end
-
-  if out == "" then
-    vim.notify("Briefing: #diff:hunk — no changes found in " .. filename, vim.log.levels.WARN)
-    return ""
-  end
-
-  local hunk = extract_hunk_from_diff(out, cursor_line)
-  if hunk == "" then
-    vim.notify("Briefing: #diff:hunk — cursor not in any hunk at line " .. cursor_line, vim.log.levels.WARN)
-    return ""
-  end
-
   dlog("hunk: git found hunk at line " .. cursor_line)
-  return wrap_diff(hunk)
+  return git_hunk_for_file(filename, cursor_line)
 end
 
 --- Try to get hunk from built-in diff mode.
 ---@param source_winid integer Window handle for the source window
 ---@return string|nil
 local function try_builtin_diff(source_winid)
-  if not vim.wo[source_winid].diff then
+  local source = util.win_or_current(source_winid)
+  if not vim.wo[source].diff then
     dlog("hunk: not in diff mode")
     return nil
   end
 
-  -- In diff mode, we need to find the corresponding window with the original file
-  local current_buf = get_win_buf(source_winid)
-  local cursor_line = get_cursor_line(source_winid)
+  -- Collect this tab's diff windows in screen order. Convention: the
+  -- left/top window is the original side, the right/bottom the modified
+  -- side — so the diff direction is old→new whichever side the cursor is on.
+  local tabpage = vim.api.nvim_win_get_tabpage(source)
+  local candidates = {}
+  for _, winid in ipairs(vim.api.nvim_tabpage_list_wins(tabpage)) do
+    if vim.api.nvim_win_is_valid(winid) and vim.wo[winid].diff then
+      local row, col = unpack(vim.api.nvim_win_get_position(winid))
+      candidates[#candidates + 1] = { winid = winid, row = row, col = col }
+    end
+  end
+  if #candidates < 2 then
+    dlog("hunk: built-in diff - no counterpart window")
+    return nil
+  end
+  table.sort(candidates, function(a, b)
+    if a.col ~= b.col then
+      return a.col < b.col
+    end
+    return a.row < b.row
+  end)
 
-  -- Find the other window in diff mode
-  for _, winid in ipairs(vim.api.nvim_list_wins()) do
-    if winid ~= source_winid and vim.wo[winid].diff then
-      local other_buf = vim.api.nvim_win_get_buf(winid)
-      if other_buf ~= current_buf then
-        -- Get the diff between the two buffers
-        local current_lines = vim.api.nvim_buf_get_lines(current_buf, 0, -1, false)
-        local other_lines = vim.api.nvim_buf_get_lines(other_buf, 0, -1, false)
+  local source_index = nil
+  for index, entry in ipairs(candidates) do
+    if entry.winid == source then
+      source_index = index
+    end
+  end
+  if not source_index then
+    return nil
+  end
+  local other_index = source_index < #candidates and source_index + 1 or source_index - 1
+  local first, second = candidates[source_index], candidates[other_index]
+  if not first or not second then
+    return nil
+  end
+  local old_entry, new_entry = first, second
+  if second.col < first.col or (second.col == first.col and second.row < first.row) then
+    old_entry, new_entry = second, first
+  end
 
-        local diff_output = vim.diff(
-          table.concat(other_lines, "\n") .. "\n",
-          table.concat(current_lines, "\n") .. "\n",
-          { result_type = "unified", ctxlen = 3 }
-        )
+  local cursor_line = get_cursor_line(source)
+  local old_lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(old_entry.winid), 0, -1, false)
+  local new_lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(new_entry.winid), 0, -1, false)
+  local diff_output = vim.diff(
+    table.concat(old_lines, "\n") .. "\n",
+    table.concat(new_lines, "\n") .. "\n",
+    { result_type = "unified", ctxlen = 3 }
+  )
 
-        if diff_output and diff_output ~= "" then
-          local hunk = extract_hunk_from_diff(diff_output, cursor_line)
-          if hunk ~= "" then
-            dlog("hunk: built-in diff found hunk at line " .. cursor_line)
-            return wrap_diff(hunk)
-          end
-        end
-      end
+  if diff_output and diff_output ~= "" then
+    local coord = source == old_entry.winid and "old" or "new"
+    local hunk = extract_hunk_from_diff(diff_output, cursor_line, coord)
+    if hunk ~= "" then
+      dlog("hunk: built-in diff found hunk at line " .. cursor_line)
+      return wrap_diff(hunk)
     end
   end
 
@@ -281,51 +343,27 @@ local function get_fugitive_hunk(source_winid)
     return ""
   end
 
-  -- Use git diff with context lines to get hunks
-  local out, ok = git({ "git", "diff", "-U3", "--", filename })
-  if not ok then
-    -- Try staged if unstaged fails or is empty
-    out, ok = git({ "git", "diff", "--cached", "-U3", "--", filename })
-    if not ok then
-      vim.notify("Briefing: #diff:hunk — git diff failed: " .. out, vim.log.levels.WARN)
-      return ""
-    end
-  end
-
-  if out == "" then
-    vim.notify("Briefing: #diff:hunk — no changes found in " .. filename, vim.log.levels.WARN)
-    return ""
-  end
-
-  local hunk = extract_hunk_from_diff(out, file_line)
-  if hunk == "" then
-    vim.notify("Briefing: #diff:hunk — cursor not in any hunk at line " .. file_line, vim.log.levels.WARN)
-    return ""
-  end
-
   dlog("hunk: fugitive found hunk for " .. filename .. " at line " .. file_line)
-  return wrap_diff(hunk)
+  return git_hunk_for_file(filename, file_line)
 end
 
 --- Resolve `#diff:buffer` — inline `git diff HEAD <buffer_file>` output.
 ---@param source_winid integer Window handle for the source window
 ---@return string
 local function resolve_buffer(source_winid)
-  local bufnr = vim.api.nvim_win_get_buf(source_winid)
+  local bufnr = get_win_buf(source_winid)
   local name = vim.api.nvim_buf_get_name(bufnr)
   if name == "" then
     vim.notify("Briefing: #diff:buffer — buffer has no file path", vim.log.levels.WARN)
     return ""
   end
 
-  local completed = vim.system({ "git", "diff", "HEAD", "--", name }, { text = true }):wait()
-
-  if completed.code ~= 0 then
-    vim.notify("Briefing: #diff:buffer — git diff failed: " .. (completed.stderr or ""), vim.log.levels.WARN)
+  local result, ok = git({ "git", "diff", "HEAD", "--", name })
+  if not ok then
+    vim.notify("Briefing: #diff:buffer — git diff failed: " .. result, vim.log.levels.WARN)
     return ""
   end
 
-  local result = completed.stdout or ""
   return wrap_diff(result)
 end
 
@@ -360,30 +398,8 @@ local function get_codediff_hunk(source_winid)
     return ""
   end
 
-  -- Use git diff with context lines to get hunks
-  local out, ok = git({ "git", "diff", "-U3", "--", filename })
-  if not ok then
-    -- Try staged if unstaged fails or is empty
-    out, ok = git({ "git", "diff", "--cached", "-U3", "--", filename })
-    if not ok then
-      vim.notify("Briefing: #diff:hunk — git diff failed: " .. out, vim.log.levels.WARN)
-      return ""
-    end
-  end
-
-  if out == "" then
-    vim.notify("Briefing: #diff:hunk — no changes found in " .. filename, vim.log.levels.WARN)
-    return ""
-  end
-
-  local hunk = extract_hunk_from_diff(out, file_line)
-  if hunk == "" then
-    vim.notify("Briefing: #diff:hunk — cursor not in any hunk at line " .. file_line, vim.log.levels.WARN)
-    return ""
-  end
-
   dlog("hunk: codediff found hunk for " .. filename .. " at line " .. file_line)
-  return wrap_diff(hunk)
+  return git_hunk_for_file(filename, file_line)
 end
 
 --- Resolve `#diff:hunk` — hunk at cursor position.
@@ -421,6 +437,7 @@ end
 ---@param filename string  the file path (relative or absolute)
 ---@return string
 local function resolve_file(filename)
+  filename = filename:gsub("\\ ", " ")
   local out, ok = git({ "git", "diff", "-U3", "--", filename })
   if not ok then
     vim.notify("Briefing: #diff:" .. filename .. " — git diff failed: " .. out, vim.log.levels.WARN)
@@ -443,18 +460,22 @@ local function resolve_file(filename)
       vim.notify("Briefing: #diff:" .. filename .. " — no changes found", vim.log.levels.WARN)
       return ""
     end
-    -- Remove "diff --git /dev/null" and "--- /dev/null" lines for cleaner output
+    -- Normalize the --no-index header block (diff/new-file/index/---/+++):
+    -- drop everything between the diff line and the +++ line, synthesize
+    -- clean a/ b/ headers for this filename.
     local lines = vim.split(out, "\n", { plain = true })
     local result = {}
-    local skip_count = 0
+    local skipping = false
     for _, line in ipairs(lines) do
-      if skip_count > 0 then
-        skip_count = skip_count - 1
+      if skipping then
+        if line:match("^%+%+%+ ") then
+          result[#result + 1] = "+++ b/" .. filename
+          skipping = false
+        end
       elseif line:match("^diff %-%-git") then
-        skip_count = 2 -- Skip diff line and --- line
+        skipping = true
         result[#result + 1] = "diff --git a/" .. filename .. " b/" .. filename
-      elseif line:match("^%+%+%+ /dev/null") then
-        result[#result + 1] = "+++ b/" .. filename
+        result[#result + 1] = "--- /dev/null"
       else
         result[#result + 1] = line
       end
@@ -500,10 +521,33 @@ local function resolve_staged()
   return wrap_diff(out)
 end
 
+--- Whether a `#diff:` suboption should be treated as a file path rather
+--- than a revspec. Existing files win; ranges (`a..b`, `HEAD~1`) are revspecs;
+--- otherwise paths (`src/a.lua`, `./a`, bare `a.lua`) are files.
+---@param suboption string
+---@return boolean
+local function is_file_suboption(suboption)
+  local unescaped = suboption:gsub("\\ ", " ")
+  if vim.fn.filereadable(unescaped) == 1 then
+    return true
+  end
+  if suboption:find("..", 1, true) or suboption:find("~", 1, true) or suboption:find("^", 1, true) then
+    return false
+  end
+  if suboption:find("/", 1, true) or suboption:match("^%.") then
+    return true
+  end
+  return suboption:match("%.%a[%w]*$") ~= nil
+end
+
 --- Resolve `#diff:<sha>` — diff for a specific commit.
 ---@param sha string
 ---@return string
 local function resolve_sha(sha)
+  if sha:sub(1, 1) == "-" then
+    vim.notify("Briefing: #diff:" .. sha .. " — invalid revision", vim.log.levels.WARN)
+    return ""
+  end
   local out, ok = git({ "git", "show", sha })
   if not ok then
     vim.notify("Briefing: #diff:" .. sha .. " — git show failed: " .. out, vim.log.levels.WARN)
@@ -534,15 +578,13 @@ function M.resolve(suboption, prev_winid)
     return resolve_staged()
   elseif suboption == "hunk" then
     return resolve_hunk(source_winid)
-  elseif suboption and (suboption:match("^[%w%./_%-]+") or suboption:match("%.")) then
-    -- Check if it looks like a file path (contains / or starts with .)
-    if suboption:find("/") or suboption:match("^%.") then
+  elseif suboption and suboption ~= "" then
+    if is_file_suboption(suboption) then
       return resolve_file(suboption)
     end
-    -- Otherwise treat as SHA
     return resolve_sha(suboption)
   else
-    return resolve_sha(suboption)
+    return resolve_sha(suboption or "")
   end
 end
 

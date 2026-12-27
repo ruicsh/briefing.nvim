@@ -1,5 +1,7 @@
 local M = {}
 
+local util = require("briefing.context.util")
+
 --- A Neovim diagnostic entry, as returned by vim.diagnostic.get().
 ---@class briefing.Diagnostic
 ---@field bufnr? integer
@@ -28,15 +30,7 @@ local function format_diag(d, include_path)
 
   if include_path then
     local path = d.bufnr and vim.api.nvim_buf_get_name(d.bufnr) or ""
-    if path ~= "" then
-      local cwd = vim.fn.getcwd():gsub("/$", "")
-      if path:sub(1, #cwd + 1) == cwd .. "/" then
-        path = path:sub(#cwd + 2)
-      end
-    else
-      path = "[No Name]"
-    end
-    return ("%s:%d:%d: %s%s: %s"):format(path, line, col, source, sev, msg)
+    return ("%s:%d:%d: %s%s: %s"):format(util.relative_path(path), line, col, source, sev, msg)
   end
 
   return ("%d:%d: %s%s: %s"):format(line, col, source, sev, msg)
@@ -46,8 +40,11 @@ end
 ---@param prev_winid? integer
 ---@return string
 local function resolve_buffer(prev_winid)
-  local winid = (prev_winid and vim.api.nvim_win_is_valid(prev_winid)) and prev_winid or vim.api.nvim_get_current_win()
-  local bufnr = vim.api.nvim_win_get_buf(winid)
+  local bufnr = util.source_bufnr(prev_winid)
+  if not bufnr then
+    vim.notify("Briefing: #diagnostics — no valid buffer found", vim.log.levels.WARN)
+    return ""
+  end
 
   local diags = vim.diagnostic.get(bufnr)
   if #diags == 0 then
@@ -63,15 +60,7 @@ local function resolve_buffer(prev_winid)
     return a.col < b.col
   end)
 
-  local path = vim.api.nvim_buf_get_name(bufnr)
-  if path == "" then
-    path = "[No Name]"
-  else
-    local cwd = vim.fn.getcwd():gsub("/$", "")
-    if path:sub(1, #cwd + 1) == cwd .. "/" then
-      path = path:sub(#cwd + 2)
-    end
-  end
+  local path = util.relative_path(vim.api.nvim_buf_get_name(bufnr))
 
   local lines = { ("Diagnostics: %s"):format(path) }
   for _, d in ipairs(diags) do

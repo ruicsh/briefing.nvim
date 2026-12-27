@@ -1,6 +1,7 @@
 local M = {}
 
 local dlog = require("briefing.log").dlog
+local util = require("briefing.context.util")
 
 --- Check if a buffer is a fugitive buffer.
 --- This includes:
@@ -9,10 +10,7 @@ local dlog = require("briefing.log").dlog
 ---@param winid? integer Window handle (defaults to current window)
 ---@return boolean
 function M.is_fugitive(winid)
-  local win = winid or 0
-  if win ~= 0 and not vim.api.nvim_win_is_valid(win) then
-    win = 0
-  end
+  local win = util.win_or_current(winid)
 
   local bufnr = vim.api.nvim_win_get_buf(win)
   local bufname = vim.api.nvim_buf_get_name(bufnr)
@@ -39,10 +37,7 @@ end
 ---@param winid? integer Window handle (defaults to current window)
 ---@return boolean
 function M.is_git_diff(winid)
-  local win = winid or 0
-  if win ~= 0 and not vim.api.nvim_win_is_valid(win) then
-    win = 0
-  end
+  local win = util.win_or_current(winid)
 
   local bufnr = vim.api.nvim_win_get_buf(win)
   local filetype = vim.bo[bufnr].filetype
@@ -88,10 +83,7 @@ end
 ---@param winid? integer Window handle (defaults to current window)
 ---@return boolean
 local function is_git_diff_hunk_line(winid)
-  local win = winid or 0
-  if win ~= 0 and not vim.api.nvim_win_is_valid(win) then
-    win = 0
-  end
+  local win = util.win_or_current(winid)
 
   local cursor_line = vim.api.nvim_win_get_cursor(win)[1]
   local bufnr = vim.api.nvim_win_get_buf(win)
@@ -122,10 +114,7 @@ end
 ---@param winid? integer Window handle (defaults to current window)
 ---@return boolean
 local function is_diff_line(winid)
-  local win = winid or 0
-  if win ~= 0 and not vim.api.nvim_win_is_valid(win) then
-    win = 0
-  end
+  local win = util.win_or_current(winid)
 
   local bufnr = vim.api.nvim_win_get_buf(win)
   local cursor_line = vim.api.nvim_win_get_cursor(win)[1]
@@ -151,10 +140,7 @@ end
 ---@param winid? integer Window handle (defaults to current window)
 ---@return string|nil filename The filename, or nil if not found
 function M.get_filename(winid)
-  local win = winid or 0
-  if win ~= 0 and not vim.api.nvim_win_is_valid(win) then
-    win = 0
-  end
+  local win = util.win_or_current(winid)
 
   local bufnr = vim.api.nvim_win_get_buf(win)
   local bufname = vim.api.nvim_buf_get_name(bufnr)
@@ -202,12 +188,12 @@ end
 ---@return string|nil filename The filename, or nil if not found
 local function find_filename_for_diff(winid, cursor_line)
   local bufnr = vim.api.nvim_win_get_buf(winid)
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
 
   -- Search backwards from cursor line
   for line_num = cursor_line - 1, 1, -1 do
-    local lines = vim.api.nvim_buf_get_lines(bufnr, line_num - 1, line_num, false)
-    if #lines > 0 then
-      local line = lines[1]
+    local line = lines[line_num]
+    if line then
       -- Look for file status lines: M <path>, A <path>, D <path>, ? <path>, etc.
       -- These lines don't start with space and have a status char followed by space
       local status, filepath = line:match("^([MAD?]) (.+)$")
@@ -235,14 +221,14 @@ end
 ---@return integer|nil file_line The file line number, or nil if not found
 local function get_file_line_from_fugitive_diff(winid, cursor_line)
   local bufnr = vim.api.nvim_win_get_buf(winid)
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local hunk_header_line = nil
   local hunk_new_start = nil
 
   -- Search backwards from cursor to find hunk header (@@ line)
   for line_num = cursor_line - 1, 1, -1 do
-    local lines = vim.api.nvim_buf_get_lines(bufnr, line_num - 1, line_num, false)
-    if #lines > 0 then
-      local line = lines[1]
+    local line = lines[line_num]
+    if line then
       -- Hunk header format: @@ -start,count +start,count @@
       local _, _, new_start, _ = line:match("^@@ %-(%d+),?(%d*) %+(%d+),?(%d*) @@")
       if new_start then
@@ -263,9 +249,8 @@ local function get_file_line_from_fugitive_diff(winid, cursor_line)
   -- Only count lines that affect the new file (+ lines and context lines)
   local offset = 0
   for line_num = hunk_header_line + 1, cursor_line - 1 do
-    local lines = vim.api.nvim_buf_get_lines(bufnr, line_num - 1, line_num, false)
-    if #lines > 0 then
-      local line = lines[1]
+    local line = lines[line_num]
+    if line then
       -- Lines affecting new file: + (added) or  (context)
       -- - (removed) lines don't affect new file line count
       if line:match("^[%+]") or line:match("^ ") then
@@ -297,10 +282,7 @@ end
 ---   - type: "hunk" | "file" | "diff" — what type of context
 ---   - path: string (optional) — the file path (for hunk or file types)
 function M.get_context(winid)
-  local win = winid or 0
-  if win ~= 0 and not vim.api.nvim_win_is_valid(win) then
-    win = 0
-  end
+  local win = util.win_or_current(winid)
 
   -- Check if we're in a git diff buffer (filetype "git")
   if M.is_git_diff(win) then
@@ -387,23 +369,38 @@ end
 ---@return string|nil filename The filename, or nil if not found
 ---@return integer|nil file_line The file line number, or nil if not found
 function M.get_file_info_for_hunk(winid)
-  local win = winid or 0
-  if win ~= 0 and not vim.api.nvim_win_is_valid(win) then
-    win = 0
-  end
+  local win = util.win_or_current(winid)
 
   local cursor_line = vim.api.nvim_win_get_cursor(win)[1]
 
-  -- Find filename
-  local filename = find_filename_for_diff(win, cursor_line)
-  if not filename then
+  -- fugitive:// buffers show the file itself: filename comes from the URL
+  -- and the cursor line is already the file line. Check this before the
+  -- summary scan, whose status-line patterns can false-match file content.
+  local bufname = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win))
+  if bufname:match("^fugitive://") then
+    local url_filename = M.get_filename(win)
+    if url_filename then
+      return url_filename, cursor_line
+    end
     return nil, nil
   end
 
-  -- Calculate file line from hunk header
-  local file_line = get_file_line_from_fugitive_diff(win, cursor_line)
+  -- Summary buffers: filename from the status line above the diff.
+  local filename = find_filename_for_diff(win, cursor_line)
+  if filename then
+    -- Calculate file line from hunk header
+    local file_line = get_file_line_from_fugitive_diff(win, cursor_line)
+    return filename, file_line
+  end
 
-  return filename, file_line
+  -- fugitive:// buffers show the file itself: filename comes from the URL
+  -- and the cursor line is already the file line.
+  filename = M.get_filename(win)
+  if filename then
+    return filename, cursor_line
+  end
+
+  return nil, nil
 end
 
 return M

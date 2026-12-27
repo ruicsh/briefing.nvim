@@ -18,6 +18,7 @@ local themes = {
   "tests.picker",
   "tests.plugin",
   "tests.ui",
+  "tests.regression",
 }
 
 local function main()

@@ -6,12 +6,11 @@ local util = require("briefing.context.util")
 ---@param prev_winid? integer  the window that was active before briefing opened
 ---@return string
 function M.resolve(prev_winid)
-  -- Determine the buffer to read: use the window that was active before
-  -- briefing opened, falling back to the current window.
-  local winid = (prev_winid and vim.api.nvim_win_is_valid(prev_winid)) and prev_winid or vim.api.nvim_get_current_win()
-  local bufnr = vim.api.nvim_win_get_buf(winid)
+  -- Source buffer: window active before briefing opened (never the
+  -- briefing buffer itself), falling back to the stored/current buffer.
+  local bufnr = util.source_bufnr(prev_winid)
 
-  if not vim.api.nvim_buf_is_valid(bufnr) then
+  if not bufnr then
     vim.notify("Briefing: #buffer — no valid buffer found", vim.log.levels.WARN)
     return ""
   end
