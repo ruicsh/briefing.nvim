@@ -1,7 +1,8 @@
 local M = {}
 
 --- Return the configured adapter module.
---- Resolves adapter.name: "callback", "sidekick", or a custom adapter table.
+--- Resolves adapter.name: "terminal" (default), "callback", "sidekick",
+--- or a custom adapter table.
 --- Unknown names notify and fall back to the callback adapter.
 ---@return table  adapter module with a send() function
 function M.get()
@@ -17,6 +18,10 @@ function M.get()
     return require("briefing.adapter.callback")
   end
 
+  if name == "terminal" then
+    return require("briefing.adapter.terminal")
+  end
+
   if name == "sidekick" then
     return require("briefing.adapter.sidekick")
   end
@@ -27,7 +32,7 @@ function M.get()
 
   if name ~= nil then
     vim.notify(
-      ('Briefing: unknown adapter %q (expected "sidekick", "callback", or a custom adapter table); falling back to callback'):format(
+      ('Briefing: unknown adapter %q (expected "terminal", "callback", "sidekick", or a custom adapter table); falling back to callback'):format(
         tostring(name)
       ),
       vim.log.levels.ERROR

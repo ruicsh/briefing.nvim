@@ -21,10 +21,15 @@ CONTENTS                                           *briefing-table-of-contents*
 ==============================================================================
 1. INTRODUCTION                                        *briefing-introduction*
 
-briefing.nvim opens a floating window for composing natural language prompts
+briefing.nvim is for people who run their coding agent (`opencode`,
+`claude`, `codex`, ...) in a plain terminal — a Neovim split, snacks.terminal,
+or a tmux pane next to the editor — with no editor-integration plugin in
+between. It opens a floating window for composing natural language prompts
 enriched with editor context. Reference your current buffer, diagnostics,
 git diff, or specific files using `#context` variables and `@resource`
-references — then send the resolved prompt to your agent of choice.
+references, then press `<C-s>`: tokens resolve inline as text and the prompt
+is bracketed-pasted into your agent's terminal input. No other plugin is
+required to send; an opt-in sidekick.nvim adapter is included.
 
 Features:~                                                                 [1]
     • Floating markdown window tuned for writing prompts (wrap, line breaks,
@@ -35,8 +40,9 @@ Features:~                                                                 [1]
     • Resource references (`@<file>`, `@<folder>`, `http(s)://url`) for
       attaching external content
     • Interactive file and directory pickers via snacks.picker
-    • Adapter system to send prompts to different agents (sidekick.nvim or
-      a custom callback)
+    • Built-in terminal adapter (default): bracketed-paste into your agent's
+      in-Neovim terminal job, its tmux pane, or a spawned split; callback
+      and opt-in sidekick adapters also included
     • Reusable prompt templates
 
 ==============================================================================
@@ -45,7 +51,9 @@ Features:~                                                                 [1]
     • Neovim >= 0.10
     • folke/snacks.nvim — optional, picker backend (everything else works
       without it)
-    • folke/sidekick.nvim — optional, for the sidekick adapter
+    • tmux — optional, only for sending to an agent running in a tmux pane
+      outside Neovim
+    • folke/sidekick.nvim — optional, only for the opt-in sidekick adapter
 
 ==============================================================================
 3. INSTALLATION                                        *briefing-installation*
@@ -60,7 +68,14 @@ Using lazy.nvim:~                                                          [1]
       keys = {
         { "<leader>b", "<cmd>Briefing<cr>", mode = { "n", "v" }, desc = "Open Briefing" },
       },
-      opts = {},
+      opts = {
+        adapter = {
+          name = "terminal", -- default
+          terminal = {
+            command = "opencode", -- or "claude", "codex"
+          },
+        },
+      },
     }
 <
 
@@ -223,19 +238,51 @@ Default Settings:~                                                         [1]
       debug = false,
 
       --- Adapter used when sending the prompt.
-      --- Built-in values: "sidekick" (default), "callback".
+      --- Built-in values: "terminal" (default), "callback", "sidekick".
       --- May also be a table implementing the adapter interface.
       ---@type briefing.Adapter
       adapter = {
-        --- Built-in adapter to use: "sidekick" (default) or "callback".
+        --- Built-in adapter to use: "terminal" (default), "callback", or "sidekick".
         --- May also be a table implementing the adapter interface ({ send = fun(...) }).
-        name = "sidekick",
+        name = "terminal",
 
         --- Called by the callback adapter with the fully resolved prompt text.
         --- Default (nil): copies the prompt to the system clipboard.
         callback = nil,
 
-        --- Options for the sidekick adapter.
+        --- Options for the terminal adapter (default). Pastes the resolved
+        --- prompt (bracketed paste) into an in-Neovim terminal job running
+        --- the agent, else into the tmux pane running it, else spawns it
+        --- in a new split.
+        terminal = {
+          --- Agent command, e.g. "opencode", "claude", or { "codex" }.
+          --- Recognises its already-running terminal job / tmux pane, and
+          --- is spawned in a split when neither is found. Tmux pane
+          --- matching uses the pane's current command, falling back to
+          --- its title (node-based installs report `node`).
+          --- Default (nil): any single terminal job qualifies; spawn and
+          --- tmux discovery are disabled.
+          ---@type string|string[]?
+          command = nil,
+
+          --- Explicit tmux pane target, e.g. "%3" or "{next}".
+          --- Takes precedence over job discovery. Default (nil): auto-discover.
+          ---@type string?
+          pane = nil,
+
+          --- Send Enter after pasting. Set to false to stage the prompt in
+          --- the agent input without submitting (useful for review).
+          --- Default: true
+          ---@type boolean
+          submit = true,
+
+          --- Milliseconds to wait for a spawned agent TUI to start before
+          --- pasting. Default: 1000
+          ---@type integer
+          spawn_delay = 1000,
+        },
+
+        --- Options for the (opt-in) sidekick adapter.
         sidekick = {
           --- sidekick CLI tool to target when sending the prompt.
           --- Set to a tool name (e.g. "opencode", "claude") to always send to that tool.
@@ -298,9 +345,56 @@ Default Settings:~                                                         [1]
 ==============================================================================
 12. ADAPTERS                                                *briefing-adapters*
 
-Adapters translate your resolved prompt into the format expected by each agent.
+Adapters deliver the resolved prompt to your agent. Tokens are always
+resolved inline as text, except on the sidekick path (below).
 
-`sidekick` (default)~                                                      [1]
+`terminal` (default)~                                                      [1]
+    For agents running in a plain terminal with no editor integration. On
+    `<C-s>`, briefing finds your agent and bracketed-pastes the prompt into
+    its input, then sends Enter unless `submit = false`. Transports, in
+    order: (1) an in-Neovim terminal job — with `command` set, the job whose
+    buffer name contains it wins; without `command`, any single terminal
+    job qualifies; multiple matches are an error, never a guess; (2) the
+    tmux pane whose current command matches `command` (Neovim inside tmux
+    only), sent with `tmux paste-buffer -p` — set `pane = "%3"` to target a
+    pane explicitly; (3) spawn `command` in a new split and paste after
+    `spawn_delay` ms (default 1000) for its TUI to start.
+
+>lua
+    require("briefing").setup({
+      adapter = {
+        name = "terminal", -- default
+        terminal = {
+          command = "opencode", -- or "claude", "codex", { "opencode", ... }
+          -- pane = "%3",        -- optional explicit tmux pane
+          submit = true,         -- default
+        },
+      },
+    })
+<
+
+`callback`~                                                                [1]
+    Resolves all tokens into plain text and passes the result to a callback
+    function. With no callback configured, the prompt is copied to the
+    system clipboard (`+` register) — note clipboard managers may sync that
+    content elsewhere. A callback can also `vim.fn.chansend()` a specific
+    terminal job id, or spawn a headless run, e.g.
+    `vim.system({ "opencode", "run", resolved_text }, { detach = true })`.
+    See the README for full callback recipes.
+
+>lua
+    require("briefing").setup({
+      adapter = {
+        name = "callback",
+        callback = function(resolved_text)
+          vim.fn.setreg("+", resolved_text)
+          vim.notify("Copied to clipboard!")
+        end,
+      },
+    })
+<
+
+`sidekick` (opt-in)~                                                       [1]
     Sends the prompt through sidekick.nvim. When `tool = "opencode"`,
     `#buffer` and `#buffers` are translated to `@<relative-path>` references so
     opencode can resolve the files itself. All other tokens are resolved by
@@ -320,24 +414,8 @@ Adapters translate your resolved prompt into the format expected by each agent.
     })
 <
 
-Requires `folke/sidekick.nvim` to be installed and configured.
-
-`callback`~                                                                [1]
-    Resolves all tokens into plain text and passes the result to a callback
-    function. The default callback copies the prompt to the system clipboard
-    (`+` register) — note clipboard managers may sync that content elsewhere.
-
->lua
-    require("briefing").setup({
-      adapter = {
-        name = "callback",
-        callback = function(resolved_text)
-          vim.fn.setreg("+", resolved_text)
-          vim.notify("Copied to clipboard!")
-        end,
-      },
-    })
-<
+Requires `folke/sidekick.nvim` to be installed and configured. The default
+`terminal` adapter needs no plugins.
 
 ==============================================================================
 13. LUA API                                                  *briefing-lua-api*

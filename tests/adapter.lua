@@ -16,6 +16,7 @@ return function(h)
     config.setup()
     package.loaded["briefing.adapter"] = nil
     package.loaded["briefing.adapter.callback"] = nil
+    package.loaded["briefing.adapter.terminal"] = nil
     package.loaded["briefing.adapter.sidekick"] = nil
     package.loaded["briefing.context"] = nil
     package.loaded["briefing.context.buffer"] = nil
@@ -147,15 +148,29 @@ return function(h)
       test_case()
     end
 
-    -- defaults to sidekick adapter when no adapter is configured
+    -- returns the terminal adapter when config.adapter.name = 'terminal'
+    do
+      local test_case = function()
+        reset()
+        config.setup({ adapter = { name = "terminal" } })
+        package.loaded["briefing.adapter"] = nil
+        local adapter_mod = require("briefing.adapter")
+        local terminal_mod = require("briefing.adapter.terminal")
+        eq(adapter_mod.get(), terminal_mod, "returns the terminal adapter when config.adapter.name = 'terminal'")
+        reset()
+      end
+      test_case()
+    end
+
+    -- defaults to terminal adapter when no adapter is configured
     do
       local test_case = function()
         reset()
         config.setup()
         package.loaded["briefing.adapter"] = nil
         local adapter_mod = require("briefing.adapter")
-        local sidekick_mod = require("briefing.adapter.sidekick")
-        eq(adapter_mod.get(), sidekick_mod, "defaults to sidekick adapter when no adapter is configured")
+        local terminal_mod = require("briefing.adapter.terminal")
+        eq(adapter_mod.get(), terminal_mod, "defaults to terminal adapter when no adapter is configured")
         reset()
       end
       test_case()
@@ -394,6 +409,656 @@ return function(h)
           "notifies WARN and does not copy to clipboard when resolved text is only whitespace"
         )
         eq(setreg_called, false, "notifies WARN and does not copy to clipboard when resolved text is only whitespace")
+        reset()
+      end
+      test_case()
+    end
+  end
+
+  -- ---------------------------------------------------------------------------
+  -- terminal adapter (default)
+  -- ---------------------------------------------------------------------------
+
+  -- briefing.adapter.terminal
+  do
+    ---@type any
+    local terminal_adapter
+
+    ---@param name string
+    ---@param job integer
+    ---@return integer bufnr
+    local function make_terminal_buf(name, job)
+      -- 'buftype' cannot be set to "terminal" directly (E474); a real
+      -- termopen() buffer is required, then renamed to the fake agent name.
+      local bufnr = vim.api.nvim_create_buf(true, false)
+      local winid =
+        vim.api.nvim_open_win(bufnr, false, { relative = "editor", width = 10, height = 2, row = 0, col = 0 })
+      vim.api.nvim_set_current_win(winid)
+      vim.fn.termopen({ "cat" })
+      vim.api.nvim_buf_set_name(bufnr, name)
+      vim.b[bufnr].terminal_job_id = job
+      return bufnr
+    end
+
+    ---@param bufnr integer
+    local function delete_buf(bufnr)
+      for _, winid in ipairs(vim.fn.win_findbuf(bufnr)) do
+        pcall(vim.api.nvim_win_close, winid, true)
+      end
+      pcall(vim.api.nvim_buf_delete, bufnr, { force = true })
+    end
+
+    -- sends bracketed-paste payload to the only terminal job, tokens resolved inline
+    do
+      local test_case = function()
+        reset()
+        local saved_tmux = vim.env.TMUX
+        vim.env.TMUX = ""
+        terminal_adapter = require("briefing.adapter.terminal")
+        package.loaded["briefing.context"] = {
+          resolve = function()
+            return "INLINED"
+          end,
+        }
+        local bufnr = make_terminal_buf("term://tmp//111:opencode", 4242)
+        config.setup({ adapter = { name = "terminal" } })
+
+        ---@type integer|nil
+        local sent_job = nil
+        ---@type string|nil
+        local sent_data = nil
+        local orig_chansend = vim.fn.chansend
+        vim.fn.chansend = function(job, data)
+          sent_job = job
+          sent_data = data
+          return #data
+        end
+
+        local tokens = { { type = "context", name = "buffer", suboption = nil, raw = "#buffer" } }
+        local result = terminal_adapter.send("Review #buffer", tokens, nil)
+
+        vim.fn.chansend = orig_chansend
+        vim.env.TMUX = saved_tmux
+        delete_buf(bufnr)
+
+        eq(result, true, "terminal adapter sends to the only terminal job")
+        eq(sent_job, 4242, "terminal adapter sends to the only terminal job")
+        eq(sent_data, "\027[200~Review INLINED\027[201~\r", "terminal adapter bracketed-pastes with submit")
+        reset()
+      end
+      test_case()
+    end
+
+    -- prefers the job running the configured command among several terminal jobs
+    do
+      local test_case = function()
+        reset()
+        local saved_tmux = vim.env.TMUX
+        vim.env.TMUX = ""
+        terminal_adapter = require("briefing.adapter.terminal")
+        local buf_oc = make_terminal_buf("term://tmp//222:opencode", 111)
+        local buf_cl = make_terminal_buf("term://tmp//333:claude", 222)
+        config.setup({ adapter = { name = "terminal", terminal = { command = "opencode" } } })
+
+        ---@type integer|nil
+        local sent_job = nil
+        local orig_chansend = vim.fn.chansend
+        vim.fn.chansend = function(job, data)
+          sent_job = job
+          return #data
+        end
+
+        local result = terminal_adapter.send("hello", no_tokens, nil)
+
+        vim.fn.chansend = orig_chansend
+        vim.env.TMUX = saved_tmux
+        delete_buf(buf_oc)
+        delete_buf(buf_cl)
+
+        eq(result, true, "terminal adapter prefers the job running the configured command")
+        eq(sent_job, 111, "terminal adapter prefers the job running the configured command")
+        reset()
+      end
+      test_case()
+    end
+
+    -- refuses to guess when several terminal jobs are open and no command is configured
+    do
+      local test_case = function()
+        reset()
+        local saved_tmux = vim.env.TMUX
+        vim.env.TMUX = ""
+        terminal_adapter = require("briefing.adapter.terminal")
+        local buf_a = make_terminal_buf("term://tmp//444:opencode", 333)
+        local buf_b = make_terminal_buf("term://tmp//555:claude", 444)
+        config.setup({ adapter = { name = "terminal" } })
+
+        local sent = false
+        local orig_chansend = vim.fn.chansend
+        vim.fn.chansend = function(_, data)
+          sent = true
+          return #data
+        end
+        local notified_level = nil
+        local orig_notify = vim.notify
+        vim.notify = function(_, level)
+          notified_level = level
+        end
+
+        local result = terminal_adapter.send("hello", no_tokens, nil)
+
+        vim.fn.chansend = orig_chansend
+        vim.notify = orig_notify
+        vim.env.TMUX = saved_tmux
+        delete_buf(buf_a)
+        delete_buf(buf_b)
+
+        eq(result, false, "terminal adapter refuses ambiguous terminal jobs")
+        eq(sent, false, "terminal adapter refuses ambiguous terminal jobs")
+        eq(notified_level, vim.log.levels.ERROR, "terminal adapter refuses ambiguous terminal jobs")
+        reset()
+      end
+      test_case()
+    end
+
+    -- notifies WARN and sends nothing when the resolved prompt is empty
+    do
+      local test_case = function()
+        reset()
+        local saved_tmux = vim.env.TMUX
+        vim.env.TMUX = ""
+        terminal_adapter = require("briefing.adapter.terminal")
+        package.loaded["briefing.context"] = {
+          resolve = function()
+            return ""
+          end,
+        }
+        local bufnr = make_terminal_buf("term://tmp//666:opencode", 555)
+        config.setup({ adapter = { name = "terminal" } })
+
+        local sent = false
+        local orig_chansend = vim.fn.chansend
+        vim.fn.chansend = function(_, data)
+          sent = true
+          return #data
+        end
+        local notified_level = nil
+        local orig_notify = vim.notify
+        vim.notify = function(_, level)
+          notified_level = level
+        end
+
+        local tokens = { { type = "context", name = "diff", suboption = nil, raw = "#diff" } }
+        local result = terminal_adapter.send("#diff", tokens, nil)
+
+        vim.fn.chansend = orig_chansend
+        vim.notify = orig_notify
+        vim.env.TMUX = saved_tmux
+        delete_buf(bufnr)
+
+        eq(result, false, "terminal adapter sends nothing for an empty resolved prompt")
+        eq(sent, false, "terminal adapter sends nothing for an empty resolved prompt")
+        eq(notified_level, vim.log.levels.WARN, "terminal adapter sends nothing for an empty resolved prompt")
+        reset()
+      end
+      test_case()
+    end
+
+    -- pastes into the tmux pane running the configured command when no job matches
+    do
+      local test_case = function()
+        reset()
+        local saved_tmux = vim.env.TMUX
+        vim.env.TMUX = "/tmp/tmux-501/default,1,0"
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal", terminal = { command = "opencode" } } })
+
+        ---@type table[]
+        local calls = {}
+        local orig_system = vim.system
+        vim.system = function(args, opts)
+          calls[#calls + 1] = { args = args, stdin = opts and opts.stdin or nil }
+          local stdout = ""
+          if args[2] == "list-panes" then
+            stdout = "%3\topencode\topencode\n%4\tnvim\tnvim\n"
+          end
+          return {
+            wait = function()
+              return { code = 0, stdout = stdout, stderr = "" }
+            end,
+          }
+        end
+        local orig_executable = vim.fn.executable
+        vim.fn.executable = function(prog)
+          if prog == "tmux" then
+            return 1
+          end
+          return orig_executable(prog)
+        end
+
+        local result = terminal_adapter.send("hello pane", no_tokens, nil)
+
+        vim.system = orig_system
+        vim.fn.executable = orig_executable
+        vim.env.TMUX = saved_tmux
+
+        local saw_load, saw_paste, saw_enter = false, false, false
+        for _, call in ipairs(calls) do
+          if call.args[1] == "tmux" and call.args[2] == "load-buffer" then
+            saw_load = call.stdin == "hello pane"
+          end
+          if call.args[1] == "tmux" and call.args[2] == "paste-buffer" then
+            saw_paste = vim.tbl_contains(call.args, "%3") and vim.tbl_contains(call.args, "-p")
+          end
+          if call.args[1] == "tmux" and call.args[2] == "send-keys" then
+            saw_enter = vim.tbl_contains(call.args, "Enter")
+          end
+        end
+
+        eq(result, true, "terminal adapter pastes into the tmux pane running the command")
+        eq(saw_load, true, "terminal adapter loads the resolved prompt into a tmux buffer")
+        eq(saw_paste, true, "terminal adapter paste-buffers with bracketed paste to the pane")
+        eq(saw_enter, true, "terminal adapter submits with Enter after pasting to tmux")
+        reset()
+      end
+      test_case()
+    end
+
+    -- spawns the configured command in a split when no job or pane is found
+    do
+      local test_case = function()
+        reset()
+        local saved_tmux = vim.env.TMUX
+        vim.env.TMUX = ""
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal", terminal = { command = { "cat" } } } })
+
+        ---@type string|nil
+        local sent_data = nil
+        local orig_chansend = vim.fn.chansend
+        vim.fn.chansend = function(_, data)
+          sent_data = data
+          return #data
+        end
+        ---@type integer|nil
+        local defer_ms = nil
+        local orig_defer = vim.defer_fn
+        vim.defer_fn = function(fn, ms)
+          defer_ms = ms
+          fn()
+        end
+
+        local result = terminal_adapter.send("spawn me", no_tokens, nil)
+
+        local term_winid = vim.api.nvim_get_current_win()
+        local term_bufnr = vim.api.nvim_win_get_buf(term_winid)
+        pcall(vim.cmd, "stopinsert")
+        pcall(vim.api.nvim_win_close, term_winid, true)
+        delete_buf(term_bufnr)
+
+        vim.fn.chansend = orig_chansend
+        vim.defer_fn = orig_defer
+        vim.env.TMUX = saved_tmux
+
+        eq(result, false, "terminal adapter defers the close when spawning an agent terminal")
+        eq(defer_ms, 1000, "terminal adapter waits spawn_delay before pasting into the spawned TUI")
+        eq(sent_data, "\027[200~spawn me\027[201~\r", "terminal adapter pastes into the spawned terminal")
+        reset()
+      end
+      test_case()
+    end
+
+    -- matches the job by command segment only, not by a path containing the name
+    do
+      local test_case = function()
+        reset()
+        local saved_tmux = vim.env.TMUX
+        vim.env.TMUX = ""
+        terminal_adapter = require("briefing.adapter.terminal")
+        local buf_decoy = make_terminal_buf("term:///tmp/opencode-workspace//111:bash", 111)
+        local buf_real = make_terminal_buf("term://tmp//222:opencode", 222)
+        config.setup({ adapter = { name = "terminal", terminal = { command = "opencode" } } })
+
+        ---@type integer|nil
+        local sent_job = nil
+        local orig_chansend = vim.fn.chansend
+        vim.fn.chansend = function(job, data)
+          sent_job = job
+          return #data
+        end
+
+        local result = terminal_adapter.send("hello", no_tokens, nil)
+
+        vim.fn.chansend = orig_chansend
+        vim.env.TMUX = saved_tmux
+        delete_buf(buf_decoy)
+        delete_buf(buf_real)
+
+        eq(result, true, "terminal adapter matches jobs by command segment, not path substring")
+        eq(sent_job, 222, "terminal adapter matches jobs by command segment, not path substring")
+        reset()
+      end
+      test_case()
+    end
+
+    -- strips paste-end sequences from resolved content before bracketed-pasting
+    do
+      local test_case = function()
+        reset()
+        local saved_tmux = vim.env.TMUX
+        vim.env.TMUX = ""
+        terminal_adapter = require("briefing.adapter.terminal")
+        package.loaded["briefing.context"] = {
+          resolve = function()
+            return "a\027[201~b"
+          end,
+        }
+        local bufnr = make_terminal_buf("term://tmp//888:opencode", 888)
+        config.setup({ adapter = { name = "terminal" } })
+
+        ---@type string|nil
+        local sent_data = nil
+        local orig_chansend = vim.fn.chansend
+        vim.fn.chansend = function(_, data)
+          sent_data = data
+          return #data
+        end
+
+        local tokens = { { type = "context", name = "buffer", suboption = nil, raw = "#buffer" } }
+        local result = terminal_adapter.send("#buffer", tokens, nil)
+
+        vim.fn.chansend = orig_chansend
+        vim.env.TMUX = saved_tmux
+        delete_buf(bufnr)
+
+        eq(result, true, "terminal adapter strips embedded paste-end sequences")
+        eq(sent_data, "\027[200~ab\027[201~\r", "terminal adapter strips embedded paste-end sequences")
+        reset()
+      end
+      test_case()
+    end
+
+    -- an explicit tmux pane takes precedence over a matching terminal job
+    do
+      local test_case = function()
+        reset()
+        local saved_tmux = vim.env.TMUX
+        vim.env.TMUX = "/tmp/tmux-501/default,1,0"
+        terminal_adapter = require("briefing.adapter.terminal")
+        local bufnr = make_terminal_buf("term://tmp//999:opencode", 999)
+        config.setup({ adapter = { name = "terminal", terminal = { command = "opencode", pane = "%9" } } })
+
+        local chansend_called = false
+        local orig_chansend = vim.fn.chansend
+        vim.fn.chansend = function(_, data)
+          chansend_called = true
+          return #data
+        end
+        ---@type table[]
+        local calls = {}
+        local orig_system = vim.system
+        vim.system = function(args, opts)
+          calls[#calls + 1] = { args = args, stdin = opts and opts.stdin or nil }
+          return {
+            wait = function()
+              return { code = 0, stdout = "", stderr = "" }
+            end,
+          }
+        end
+        local orig_executable = vim.fn.executable
+        vim.fn.executable = function(prog)
+          if prog == "tmux" then
+            return 1
+          end
+          return orig_executable(prog)
+        end
+
+        local result = terminal_adapter.send("hello pane", no_tokens, nil)
+
+        vim.fn.chansend = orig_chansend
+        vim.system = orig_system
+        vim.fn.executable = orig_executable
+        vim.env.TMUX = saved_tmux
+        delete_buf(bufnr)
+
+        local saw_paste_to_pane = false
+        for _, call in ipairs(calls) do
+          if call.args[2] == "paste-buffer" then
+            saw_paste_to_pane = vim.tbl_contains(call.args, "%9")
+          end
+        end
+
+        eq(result, true, "terminal adapter explicit pane beats job discovery")
+        eq(chansend_called, false, "terminal adapter explicit pane beats job discovery")
+        eq(saw_paste_to_pane, true, "terminal adapter explicit pane beats job discovery")
+        reset()
+      end
+      test_case()
+    end
+
+    -- matches a tmux pane by title when its current command is a runtime (node)
+    do
+      local test_case = function()
+        reset()
+        local saved_tmux = vim.env.TMUX
+        vim.env.TMUX = "/tmp/tmux-501/default,1,0"
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal", terminal = { command = "opencode" } } })
+
+        ---@type table[]
+        local calls = {}
+        local orig_system = vim.system
+        vim.system = function(args, opts)
+          calls[#calls + 1] = { args = args, stdin = opts and opts.stdin or nil }
+          local stdout = ""
+          if args[2] == "list-panes" then
+            stdout = "%3\tnode\topencode\n%4\tzsh\tzsh\n"
+          end
+          return {
+            wait = function()
+              return { code = 0, stdout = stdout, stderr = "" }
+            end,
+          }
+        end
+        local orig_executable = vim.fn.executable
+        vim.fn.executable = function(prog)
+          if prog == "tmux" then
+            return 1
+          end
+          return orig_executable(prog)
+        end
+
+        local result = terminal_adapter.send("hello pane", no_tokens, nil)
+
+        vim.system = orig_system
+        vim.fn.executable = orig_executable
+        vim.env.TMUX = saved_tmux
+
+        local saw_paste = false
+        for _, call in ipairs(calls) do
+          if call.args[2] == "paste-buffer" then
+            saw_paste = vim.tbl_contains(call.args, "%3")
+          end
+        end
+
+        eq(result, true, "terminal adapter matches tmux panes by title when command is a runtime")
+        eq(saw_paste, true, "terminal adapter matches tmux panes by title when command is a runtime")
+        reset()
+      end
+      test_case()
+    end
+
+    -- falls through to spawn when the matched terminal job no longer accepts input
+    do
+      local test_case = function()
+        reset()
+        local saved_tmux = vim.env.TMUX
+        vim.env.TMUX = ""
+        terminal_adapter = require("briefing.adapter.terminal")
+        local stale_bufnr = make_terminal_buf("term://tmp//777:cat", 999)
+        config.setup({ adapter = { name = "terminal", terminal = { command = { "cat" } } } })
+
+        ---@type string|nil
+        local sent_data = nil
+        local orig_chansend = vim.fn.chansend
+        vim.fn.chansend = function(job, data)
+          if job == 999 then
+            return 0
+          end
+          sent_data = data
+          return #data
+        end
+        local defer_ms = nil
+        local orig_defer = vim.defer_fn
+        vim.defer_fn = function(fn, ms)
+          defer_ms = ms
+          fn()
+        end
+
+        local result = terminal_adapter.send("stale probe", no_tokens, nil)
+
+        local term_winid = vim.api.nvim_get_current_win()
+        local term_bufnr = vim.api.nvim_win_get_buf(term_winid)
+        pcall(vim.cmd, "stopinsert")
+        pcall(vim.api.nvim_win_close, term_winid, true)
+        delete_buf(term_bufnr)
+        delete_buf(stale_bufnr)
+
+        vim.fn.chansend = orig_chansend
+        vim.defer_fn = orig_defer
+        vim.env.TMUX = saved_tmux
+
+        eq(result, false, "terminal adapter falls through to spawn when the job is stale")
+        eq(defer_ms, 1000, "terminal adapter falls through to spawn when the job is stale")
+        eq(
+          sent_data,
+          "\027[200~stale probe\027[201~\r",
+          "terminal adapter falls through to spawn when the job is stale"
+        )
+        reset()
+      end
+      test_case()
+    end
+
+    -- spawning through an open briefing float leaves the underlying buffer untouched
+    do
+      local test_case = function()
+        reset()
+        local saved_tmux = vim.env.TMUX
+        vim.env.TMUX = ""
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal", terminal = { command = { "cat" } } } })
+
+        local file_bufnr = vim.api.nvim_create_buf(true, false)
+        vim.api.nvim_buf_set_name(file_bufnr, "/tmp/briefing_spawn_integration.lua")
+        vim.api.nvim_buf_set_lines(file_bufnr, 0, -1, false, { "local x = 1" })
+        local file_winid =
+          vim.api.nvim_open_win(file_bufnr, false, { relative = "editor", width = 20, height = 3, row = 0, col = 0 })
+        vim.api.nvim_set_current_win(file_winid)
+
+        ---@type string|nil
+        local sent_data = nil
+        local orig_chansend = vim.fn.chansend
+        vim.fn.chansend = function(_, data)
+          sent_data = data
+          return #data
+        end
+        local defer_ms = nil
+        local orig_defer = vim.defer_fn
+        vim.defer_fn = function(fn, ms)
+          defer_ms = ms
+          fn()
+        end
+
+        require("briefing").open()
+        vim.api.nvim_buf_set_lines(vim.t.briefing_bufnr, 0, -1, false, { "spawn integration" })
+        require("briefing").send()
+
+        vim.wait(100, function()
+          return vim.api.nvim_get_mode().mode == "t"
+        end, 10)
+        local mode_after = vim.api.nvim_get_mode().mode
+        local current_bufnr = vim.api.nvim_get_current_buf()
+        local file_buftype = vim.bo[file_bufnr].buftype
+        local file_lines = vim.api.nvim_buf_get_lines(file_bufnr, 0, -1, false)
+        ---@type integer|nil
+        local term_bufnr = nil
+        for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+          if vim.bo[bufnr].buftype == "terminal" then
+            term_bufnr = bufnr
+          end
+        end
+        local briefing_bufnr = vim.t.briefing_bufnr
+
+        pcall(vim.cmd, "stopinsert")
+        if term_bufnr then
+          delete_buf(term_bufnr)
+        end
+        pcall(vim.api.nvim_win_close, file_winid, true)
+        delete_buf(file_bufnr)
+        if briefing_bufnr and vim.api.nvim_buf_is_valid(briefing_bufnr) then
+          pcall(vim.api.nvim_buf_delete, briefing_bufnr, { force = true })
+        end
+        vim.t.briefing_bufnr = nil
+        vim.t.briefing_winid = nil
+        vim.t.briefing_prev_winid = nil
+
+        vim.fn.chansend = orig_chansend
+        vim.defer_fn = orig_defer
+        vim.env.TMUX = saved_tmux
+
+        eq(file_buftype, "", "spawn through briefing float leaves the underlying buffer untouched")
+        check(
+          #file_lines == 1 and file_lines[1] == "local x = 1",
+          "spawn through briefing float leaves the underlying buffer untouched"
+        )
+        check(
+          term_bufnr ~= nil and term_bufnr ~= file_bufnr,
+          "spawn through briefing float leaves the underlying buffer untouched"
+        )
+        eq(current_bufnr, term_bufnr, "spawn focuses the new terminal")
+        check(
+          mode_after == "t" or mode_after == "nt",
+          "spawn enters terminal mode in the new terminal (got " .. mode_after .. ")"
+        )
+        eq(defer_ms, 1000, "spawn through briefing float waits spawn_delay before pasting")
+        eq(sent_data, "\027[200~spawn integration\027[201~\r", "spawn through briefing float pastes the prompt")
+        reset()
+      end
+      test_case()
+    end
+
+    -- errors without spawning when the configured command is not on PATH
+    do
+      local test_case = function()
+        reset()
+        local saved_tmux = vim.env.TMUX
+        vim.env.TMUX = ""
+        terminal_adapter = require("briefing.adapter.terminal")
+        config.setup({ adapter = { name = "terminal", terminal = { command = "briefing-no-such-cmd-xyz" } } })
+
+        local windows_before = #vim.api.nvim_list_wins()
+        ---@type string|nil
+        local notified_message = nil
+        local notified_level = nil
+        local orig_notify = vim.notify
+        vim.notify = function(msg, level)
+          notified_message = msg
+          notified_level = level
+        end
+
+        local result = terminal_adapter.send("hello", no_tokens, nil)
+
+        vim.notify = orig_notify
+        vim.env.TMUX = saved_tmux
+
+        eq(result, false, "terminal adapter refuses a command that is not on PATH")
+        eq(#vim.api.nvim_list_wins(), windows_before, "terminal adapter spawns nothing for a missing command")
+        eq(notified_level, vim.log.levels.ERROR, "terminal adapter refuses a command that is not on PATH")
+        check(
+          (notified_message or ""):find("briefing-no-such-cmd-xyz", 1, true) ~= nil,
+          "terminal adapter names the missing command"
+        )
         reset()
       end
       test_case()

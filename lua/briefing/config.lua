@@ -30,9 +30,18 @@ local M = {}
 
 --- Adapter configuration for the briefing send action.
 ---@class briefing.Adapter
----@field name? string|table  built-in adapter name ("sidekick" | "callback") or a custom adapter table
+---@field name? string|table  built-in adapter name ("terminal" | "callback" | "sidekick") or a custom adapter table
 ---@field callback? fun(resolved_text: string)  called by the callback adapter with the fully resolved prompt
+---@field terminal? briefing.TerminalAdapterConfig
 ---@field sidekick? briefing.SidekickAdapterConfig
+
+--- Options for the terminal adapter (the default): paste the resolved
+--- prompt into a plain terminal running your agent.
+---@class briefing.TerminalAdapterConfig
+---@field command? string|string[]  agent command (e.g. "opencode", "claude", { "codex" }); recognises its terminal job/tmux pane, and is spawned in a split when neither is found
+---@field pane? string  explicit tmux pane target (e.g. "%3", "{next}"); takes precedence over job discovery
+---@field submit? boolean  send Enter after pasting (default true); false leaves the prompt staged in the agent input
+---@field spawn_delay? integer  milliseconds to wait for a spawned agent TUI to start before pasting (default 1000)
 
 --- Configuration for the sidekick adapter.
 ---@class briefing.SidekickAdapterConfig
@@ -71,15 +80,46 @@ local defaults = {
 
   ---@type briefing.Adapter
   adapter = {
-    --- Built-in adapter to use: "sidekick" (default) or "callback".
+    --- Built-in adapter to use: "terminal" (default), "callback", or "sidekick".
     --- May also be a table implementing the adapter interface ({ send = fun(...) }).
-    name = "sidekick",
+    name = "terminal",
 
     --- Called by the callback adapter with the fully resolved prompt text.
     --- Default (nil): copies the prompt to the system clipboard.
     callback = nil,
 
-    --- Options for the sidekick adapter.
+    --- Options for the terminal adapter (default). Pastes the resolved prompt
+    --- (bracketed paste) into an in-Neovim terminal job running the agent,
+    --- else into the tmux pane running it, else spawns it in a new split.
+    terminal = {
+      --- Agent command, e.g. "opencode", "claude", or { "codex" }.
+      --- Recognises its already-running terminal job / tmux pane, and is
+      --- spawned in a split when neither is found. Tmux pane matching uses
+      --- the pane's current command, falling back to its title (node-based
+      --- installs of e.g. claude report `node` as the command).
+      --- Default (nil): any single terminal job qualifies; spawn and tmux
+      --- discovery are disabled.
+      ---@type string|string[]?
+      command = nil,
+
+      --- Explicit tmux pane target, e.g. "%3" or "{next}".
+      --- Takes precedence over job discovery. Default (nil): auto-discover.
+      ---@type string?
+      pane = nil,
+
+      --- Send Enter after pasting. Set to false to stage the prompt in the
+      --- agent input without submitting (useful for review before send).
+      --- Default: true
+      ---@type boolean
+      submit = true,
+
+      --- Milliseconds to wait for a spawned agent TUI to start before pasting.
+      --- Default: 1000
+      ---@type integer
+      spawn_delay = 1000,
+    },
+
+    --- Options for the (opt-in) sidekick adapter.
     sidekick = {
       --- sidekick CLI tool to target when sending the prompt.
       --- Set to a tool name (e.g. "opencode", "claude") to always send to that tool.

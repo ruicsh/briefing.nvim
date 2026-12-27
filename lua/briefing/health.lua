@@ -1,8 +1,9 @@
 ---`:checkhealth briefing` — report the versions and pieces briefing
 ---uses. Only Neovim itself is required: the floating window, context
----resolution, and sending work without snacks.nvim (the `<Tab>` picker
----needs it), sidekick.nvim (only the default adapter needs it), and git
----(only `#diff` needs it).
+---resolution, and the default terminal adapter work without snacks.nvim
+---(the `<Tab>` picker needs it), sidekick.nvim (only the opt-in sidekick
+---adapter needs it), tmux (only the terminal adapter's pane transport
+---needs it), and git (only `#diff` needs it).
 local M = {}
 
 local MIN_NVIM = "0.10"
@@ -62,16 +63,30 @@ local function adapter_check(out)
     out.ok('adapter "callback" configured; sidekick.nvim is not required')
     return
   end
-  if name ~= "sidekick" and name ~= nil then
-    out.warn(string.format('unknown adapter %q; expected "sidekick", "callback", or a custom table', tostring(name)))
+  if name == "terminal" or name == nil then
+    out.ok('adapter "terminal" configured; sidekick.nvim is not required')
+    if vim.fn.executable("tmux") ~= 1 then
+      out.info(
+        "tmux not found; the terminal adapter's tmux-pane transport is unavailable (in-Neovim terminal jobs still work)"
+      )
+    end
+    return
+  end
+  if name ~= "sidekick" then
+    out.warn(
+      string.format(
+        'unknown adapter %q; expected "terminal", "callback", "sidekick", or a custom table',
+        tostring(name)
+      )
+    )
     return
   end
   local ok = pcall(require, "sidekick.cli")
   if ok then
     out.ok("sidekick.nvim found; the sidekick adapter can send prompts")
   else
-    out.warn("sidekick.nvim not found; the default sidekick adapter cannot send prompts", {
-      'Install folke/sidekick.nvim and configure it, or set adapter.name = "callback" to send via a callback instead.',
+    out.warn("sidekick.nvim not found; the sidekick adapter cannot send prompts", {
+      'Install folke/sidekick.nvim and configure it, or set adapter.name = "terminal" (default) to send via a plain terminal instead.',
     })
   end
 end

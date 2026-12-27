@@ -47,7 +47,19 @@ return function(h)
   eq(get_errors(), 0, "health: missing snacks is not an error")
   contains(table.concat(warns, "\n"), "snacks.nvim not found", "health: missing snacks warns by name")
 
-  -- sidekick adapter (the default) without sidekick.nvim: warned by name.
+  -- default (terminal) adapter: sidekick is irrelevant and never warned about.
+  config.setup()
+  package.loaded["sidekick.cli"] = nil
+  package.preload["sidekick.cli"] = nil
+  reporter, warns, get_errors = new_reporter()
+  health.check(reporter)
+  eq(get_errors(), 0, "health: no errors with the default terminal adapter")
+  check(
+    not table.concat(warns, "\n"):find("sidekick", 1, true),
+    "health: default terminal adapter does not warn about sidekick"
+  )
+
+  -- sidekick adapter (opt-in) without sidekick.nvim: warned by name.
   config.setup({ adapter = { name = "sidekick" } })
   package.loaded["sidekick.cli"] = nil
   package.preload["sidekick.cli"] = nil
