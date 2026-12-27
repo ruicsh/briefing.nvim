@@ -103,7 +103,7 @@ Context variables insert editor state into your prompt.
 | `#diff:<file>`        | Diff for a specific file                       | e.g. `#diff:src/foo.lua`                                           |
 | `#diff:<sha>`         | Diff for a specific commit                     | e.g. `#diff:abc123`                                                |
 | `#file:<path>`        | A specific file's content                      | `<Tab>` opens file picker                                          |
-| `#filepath`           | Relative path to the current file              | Resolves to empty for unnamed buffers                             |
+| `#filepath`           | Relative path to the current file              | Resolves to empty for unnamed buffers                              |
 | `#filepath:absolute`  | Absolute path to the current file              | —                                                                  |
 | `#quickfix`           | Quickfix list contents                         | —                                                                  |
 
@@ -314,13 +314,14 @@ Tokens in the briefing buffer are highlighted:
 
 Override these highlight groups in your colorscheme to customize appearance.
 
-## Acknowledgements
+## Development
 
-briefing.nvim draws inspiration from several projects:
+`:checkhealth briefing` reports the Neovim version, whether snacks.nvim (the picker) and sidekick.nvim (the default adapter) are installed, and whether git is available for `#diff`.
 
-- [codecompanion.nvim](https://github.com/olimorris/codecompanion.nvim) — editor context system
-- [CopilotChat.nvim](https://github.com/CopilotC-Nvim/CopilotChat.nvim) — context variables and chat UX
-- [sidekick.nvim](https://github.com/folke/sidekick.nvim) — prompts, context, and agent integration
-- [avante.nvim](https://github.com/yetone/avante.nvim) — mentions and context triggers
-- [opencode.nvim](https://github.com/nickjvandyke/opencode.nvim) — context system
-- [Cursor](https://cursor.com/docs/agent/prompting) — `@` references and context model
+```bash
+just test   # headless specs (single plain script, no dependencies)
+just check  # format (stylua), lint (luacheck), tests
+just types  # EmmyLua type-check
+```
+
+MIT — see [LICENSE](LICENSE).
