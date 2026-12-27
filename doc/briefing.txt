@@ -16,26 +16,30 @@ CONTENTS                                           *briefing-table-of-contents*
 11. Adapters ............................. |briefing-adapters|
 12. Lua API .............................. |briefing-lua-api|
 13. Highlight Groups ..................... |briefing-highlight-groups|
+14. Development .......................... |briefing-development|
+Acknowledgements ........................ |briefing-acknowledgements|
 
 ==============================================================================
 1. INTRODUCTION                                        *briefing-introduction*
 
 briefing.nvim is for people who run their coding agent (`opencode`,
-`claude`, `codex`, ...) in a plain terminal — a Neovim split, snacks.terminal,
-or a tmux pane next to the editor — with no editor-integration plugin in
-between. It opens a floating window for composing natural language prompts
-enriched with editor context. Reference your current buffer, diagnostics,
-git diff, or specific files using `#context` variables and `@resource`
-references, then press `<C-s>`: tokens resolve inline as text and the prompt
-is bracketed-pasted into your agent's terminal input. No other plugin is
+`claude`, `codex`, ...) in a plain terminal — a Neovim split,
+snacks.terminal, toggleterm, or a tmux pane next to the editor — with no
+editor-integration plugin in between. It opens a floating window for
+composing natural language prompts enriched with editor context.
+Reference your current buffer, diagnostics, git diff, or specific files
+using `#context` variables and `@resource` references, then press
+`<C-s>`: tokens resolve inline as text and the prompt is
+bracketed-pasted into your agent's terminal input. No other plugin is
 required to send; an opt-in sidekick.nvim adapter is included.
 
 Features:~                                                                 [1]
     • Floating markdown window tuned for writing prompts (wrap, line breaks,
       no code autocompletion)
     • Context variables (`#buffer`, `#buffers`, `#diagnostics`, `#diff`,
-      `#filepath`, `#selection`, `#quickfix`, `#file`) that resolve editor state
-      into your prompt
+      `#filepath`, `#selection`, `#quickfix`, `#file`) that resolve
+      editor state into your prompt — `<Tab>` after `#` autocompletes
+      names and suboptions
     • Resource references (`@<file>`, `@<folder>`, `http(s)://url`) for
       attaching external content
     • Interactive file and buffer pickers — fuzzy picker via snacks.picker
@@ -52,9 +56,13 @@ Features:~                                                                 [1]
     • folke/snacks.nvim — optional, picker backend (adds fuzzy filtering
       and multi-select; the picker falls back to built-in `vim.ui.select`
       without it)
+    • git — optional, for `#diff` and for listing files in the fallback
+      picker
     • tmux — optional, only for sending to an agent running in a tmux pane
       outside Neovim
     • folke/sidekick.nvim — optional, only for the opt-in sidekick adapter
+    • vim-fugitive and codediff.nvim — optional, only for opening Briefing
+      from their buffers (see |briefing-workflow|)
 
 ==============================================================================
 3. INSTALLATION                                        *briefing-installation*
@@ -64,7 +72,7 @@ Using lazy.nvim:~                                                          [1]
     {
       "ruicsh/briefing.nvim",
       keys = {
-        { "<leader>b", "<cmd>Briefing<cr>", mode = { "n", "v" }, desc = "Open Briefing" },
+        { "<localleader>b", "<cmd>Briefing<cr>", mode = { "n", "v" }, desc = "Open Briefing" },
       },
       opts = {
         adapter = {
@@ -110,22 +118,31 @@ Using lazy.nvim:~                                                          [1]
 
 Visual Mode:~                                                              [1]
     Select text, then run `:Briefing`. The selection is captured and can be
-    referenced in your prompt via `#selection`.
+    referenced in your prompt via `#selection`. Briefing also pre-fills
+    `on file: #filepath` (when the source buffer is named) followed by
+    `#selection`, and opens the smaller positional window described under
+    |briefing-configuration|.
 
-Git Diff Buffers:~                                                         [1]
-    When opening Briefing from a git diff buffer (e.g., from `:Git diff HEAD %`
-    or any buffer with `filetype=git`):
+Diff Buffers:~                                                             [1]
+    Opening Briefing from a diff buffer auto-inserts a token for the
+    context under the cursor:
 
-    • Cursor on a hunk (lines starting with `+`, `-`, or context lines after
-      `@@` header): auto-inserts `#diff:hunk` to capture just that hunk
-    • Cursor elsewhere: auto-inserts `#diff` to capture the entire diff content
-
-    This works seamlessly with fugitive, gitsigns, or any tool that creates
-    git diff buffers.
+    • `filetype=git` buffer (e.g. `:Git diff HEAD %`): cursor on a hunk
+      line (starts with `+`, `-`, or space, excluding `+++`/`---` headers)
+      inserts `#diff:hunk`; elsewhere inserts `#diff` (the whole buffer
+      content)
+    • fugitive summary buffer: cursor on a diff line inserts `#diff:hunk`;
+      on a filename line inserts `#diff:<path>`; in a `fugitive://` diff
+      buffer inserts `#diff:hunk`
+    • codediff.nvim buffer (either side of a session): inserts
+      `#diff:hunk`
 
 Buffer Lifecycle:~                                                         [1]
     • Content persists when you close the window with `q` — reopening shows
       your previous draft
+    • Auto-inserted scaffolds above are appended after a blank separator
+      line when a draft already exists; an explicit template or `content`
+      (see |briefing-lua-api|) replaces the buffer
     • `<C-c>` clears the buffer completely
     • One buffer per tab, reused across open/close cycles
 
@@ -149,28 +166,32 @@ after `:` to autocomplete suboptions (`#diff:st<Tab>` → `#diff:staged`).
 | Variable                | Description                               | Notes                                           |
 | ----------------------- | ----------------------------------------- | ----------------------------------------------- |
 | `#buffer`               | Current buffer contents                   | —                                               |
-| `#buffers`              | All listed buffers contents               | Excludes unlisted, unnamed, and briefing buffers|
+| `#buffers`              | All listed buffers contents               | Excludes unlisted, unnamed, briefing, and       |
+|                         |                                           | non-normal buffers                              |
 | `#selection`            | Visual selection captured when Briefing   | Resolves to empty if no selection was active    |
 |                         | opened                                    |                                                 |
 | `#diagnostics`          | LSP diagnostics for current buffer        | Same as `#diagnostics:buffer`                   |
 |                         | (default)                                 |                                                 |
 | `#diagnostics:buffer`   | LSP diagnostics for current buffer        | —                                               |
 | `#diagnostics:all`      | LSP diagnostics for entire workspace      | —                                               |
-| `#diff`                 | Changed portions of current buffer        | Same as `#diff:buffer`; in git diff buffers,  |
+| `#diff`                 | Changed portions of current buffer        | Same as `#diff:buffer`; in git diff buffers,    |
 |                         | (default)                                 | uses buffer content directly                    |
 | `#diff:staged`          | Staged changes                            | —                                               |
 | `#diff:unstaged`        | Unstaged changes                          | —                                               |
-| `#diff:buffer`          | Changed portions of current buffer        | `<Tab>` opens buffer picker                     |
-| `#diff:hunk`            | Hunk at cursor position                   | Works in normal buffers, diff mode, fugitive, |
-|                         |                                           | and git diff buffers                            |
-| `#diff:<file>`          | Diff for a specific file                  | e.g. `#diff:src/foo.lua`                        |
-| `#diff:<sha>`           | Diff for a specific commit                | e.g. `#diff:abc123`                             |
-| `#file:<path>`          | A specific file's content                 | Same as `@<path>`; `<Tab>` opens file picker    |
+| `#diff:buffer`          | Changed portions of current buffer        | `<Tab>` after `#diff:buffer:` opens             |
+|                         |                                           | buffer picker                                   |
+| `#diff:hunk`            | Hunk at cursor position                   | Works in normal buffers, builtin diff mode,     |
+|                         |                                           | fugitive, codediff, and git diff buffers        |
+| `#diff:<file>`          | Diff for a specific file                  | e.g. `#diff:src/foo.lua`; tries unstaged,       |
+|                         |                                           | then staged, then untracked                     |
+| `#diff:<revspec>`       | Diff for a specific commit/revision       | e.g. `#diff:abc123`, `#diff:HEAD~1`             |
+| `#file:<path>`          | A specific file's or folder's content     | Same as `@<path>` (folders recursive);          |
+|                         |                                           | `<Tab>` opens file picker                       |
 | `@<file-path>`          | Attach a specific file                    | Same as `#file:<path>`; contents inlined        |
 | `@<folder-path>`        | Attach all files in a directory           | Recursive                                       |
 | `http(s)://<url>`       | Reference a URL                           | Left in prompt for agent to fetch               |
-| `#filepath`             | Relative path to the current file        | Resolves to empty for unnamed buffers           |
-| `#filepath:absolute`    | Absolute path to the current file        | —                                               |
+| `#filepath`             | Relative path to the current file         | Resolves to empty for unnamed buffers           |
+| `#filepath:absolute`    | Absolute path to the current file         | —                                               |
 | `#quickfix`             | Quickfix list contents                    | —                                               |
 
 ==============================================================================
@@ -182,9 +203,9 @@ What `<Tab>` does depends on what precedes the cursor:
 | ------------------   | ---------------- | -------------------------------------------- |
 | `#<Tab>`, `#di<Tab>` | Context autocomplete | Completed token, e.g. `#diagnostics`      |
 | `#diff:st<Tab>`      | Suboption autocomplete | `#diff:staged`                            |
-| `#file:<Tab>`        | File picker      | `#file:src/foo.lua` (multi-select supported) |
+| `#file:<Tab>`        | File picker      | `#file:src/foo.lua` (snacks multi-select)    |
 | `@<Tab>`             | File picker      | `@src/foo.lua`                               |
-| `#buffer:<Tab>`      | Buffer picker    | Select from open buffers                     |
+| `#buffer:<Tab>`      | Buffer picker    | `#file:path/to/buffer` for the chosen buffer |
 | `#diff:buffer:<Tab>` | Buffer picker    | `#file:path/to/buffer`                       |
 
 Autocomplete uses Neovim's insert-completion popup: `<C-n>`/`<C-p>` to
@@ -198,13 +219,22 @@ With folke/snacks.nvim installed, the picker is its fuzzy picker (with
 multi-select). Without it, briefing falls back to the built-in
 `vim.ui.select` list — single-select, filtered only as far as your
 `vim.ui.select` provider allows — so the picker works with no picker
-plugin installed. The fallback lists files only (the snacks file
-picker also lists files); type a folder path manually for `@<folder>`.
+plugin installed. The fallback lists files under the cwd via
+`git ls-files` (tracked plus untracked, honoring `.gitignore`) inside
+a worktree, else via `rg`/`fd` when available, else a glob excluding
+hidden paths. Neither picker lists folders; type a folder path
+manually for `@<folder>`.
+
+Paths containing spaces selected in a picker are inserted with `\ `
+escapes (e.g. `#file:my\ file.lua`), decoded again on resolve — type
+manual paths the same way.
 
 ==============================================================================
 9. TEMPLATES                                               *briefing-templates*
 
 Templates are reusable prompts with pre-configured context variables.
+Each template has a `name` and `content`; `description` is optional
+and shown next to the name in the template picker.
 
 Defining Templates:~                                                       [1]
 >lua
@@ -343,15 +373,17 @@ Default Settings:~                                                         [1]
       },
 
       --- Named keymaps for the briefing window.
-      --- Each entry is { lhs, action, mode?, desc? }.
+      --- Each entry is { lhs, action, mode?, desc? }; action is a built-in
+      --- action name ("send" | "close" | "reset" | "picker" | "template")
+      --- or a custom function.
       --- Set any entry to `false` to disable that binding.
-      --- mode is a string of mode characters: "n" = normal, "i" = insert, "ni" = both.
+      --- mode is a string of mode characters ("ni" = normal + insert) or a list of modes.
       ---@type table<string, briefing.Keymap|false>
       keymaps = {
         send        = { "<c-s>", "send",        mode = "ni", desc = "send prompt to agent" },
         reset       = { "<c-c>", "reset",       mode = "ni", desc = "clear the buffer" },
         close       = { "q",     "close",       mode = "n",  desc = "close the window" },
-        picker      = { "<tab>", "picker",      mode = "i",  desc = "picker / autocomplete" },
+        picker      = { "<Tab>", "picker",      mode = "i",  desc = "picker / autocomplete" },
         template    = { "<c-t>", "template",    mode = "ni", desc = "open template picker" },
       },
 
@@ -360,31 +392,52 @@ Default Settings:~                                                         [1]
     }
 <
 
+Beyond the dump:~                                                          [1]
+    • `window.position = "smart"` (default) opens a smaller window next
+      to the cursor for positional contexts (visual selection, diff
+      buffers above) and a centred window otherwise; `"center"` always
+      centres, `"cursor"` always positions at the cursor.
+      `width_positional` / `height_positional` / `border_positional`
+      size the positional window.
+    • `window.config`, when set, is called with the `win_config` table
+      just before the window opens; mutate it to override any option.
+      `window.wo` / `window.bo` apply buffer/window-local option
+      overrides, and `window.footer` controls the keymap-hint footer
+      on the border.
+    • Keymap entries can be set to `false` to disable them, and the
+      action may be a custom function instead of a built-in action
+      name.
+
 ==============================================================================
 11. ADAPTERS                                                *briefing-adapters*
 
 Adapters deliver the resolved prompt to your agent. Tokens — including
 `@path` references — are always resolved inline as text, except on the
-sidekick path (below), where `#buffer`/`#file:` become `@refs` for opencode.
+sidekick path (below), where `#buffer`, `#buffers`, and `#file:` become
+`@refs` for opencode when `sidekick.tool = "opencode"`.
 
 `terminal` (default)~                                                      [1]
     For agents running in a plain terminal with no editor integration. On
     `<C-s>`, briefing bracketed-pastes the prompt into its input via the
     first transport that applies, then sends Enter unless
-    `submit = false`. Transports, in order: (1) an in-Neovim terminal
-    job — with `command` set, the job whose buffer name contains it
-    wins; without `command`, any single terminal job qualifies;
-    multiple matches are an error, never a guess; (2) a tmux pane list
-    — every pane on the server except Neovim's own (any window or
-    session, also when Neovim runs outside tmux) is listed with its id,
-    `session:window`, path, current command, and title, and the prompt
-    goes to the pane you pick. Briefing never guesses which pane runs
-    the agent, so node-based and wrapper launches need no special
-    handling; cancelling the picker keeps the draft open. Sent with
-    `tmux paste-buffer -p`; set `pane = "%3"` to target a pane
-    explicitly and skip the list; (3) spawn `command` in a new split
-    when no job matches and tmux is unavailable or lists no panes, and
-    paste after `spawn_delay` ms (default 1000) for its TUI to start.
+    `submit = false`. Setting `pane` targets that tmux pane directly,
+    ahead of every transport here. Transports, in order: (1) an
+    in-Neovim terminal job — with `command` set, the job whose buffer
+    name's segment after the final `:` is the command name, optionally
+    followed by arguments, wins (e.g. `term://…:opencode`); without
+    `command`,
+    any single terminal job qualifies; multiple matches are an error,
+    never a guess; a job that no longer accepts input falls through to
+    the transports below; (2) a tmux pane list — every pane on the
+    server except Neovim's own (any window or session, also when
+    Neovim runs outside tmux) is listed with its id, `session:window`,
+    path, current command, and title, and the prompt goes to the pane
+    you pick. Briefing never guesses which pane runs the agent, so
+    node-based and wrapper launches need no special handling;
+    cancelling the picker keeps the draft open. Sent with
+    `tmux paste-buffer -p`; (3) spawn `command` in a new split when no
+    job matches and tmux is unavailable or lists no panes, and paste
+    after `spawn_delay` ms (default 1000) for its TUI to start.
 
 >lua
     require("briefing").setup({
@@ -422,9 +475,13 @@ sidekick path (below), where `#buffer`/`#file:` become `@refs` for opencode.
 
 `sidekick` (opt-in)~                                                       [1]
     Sends the prompt through sidekick.nvim. When `tool = "opencode"`,
-    `#buffer` and `#buffers` are translated to `@<relative-path>` references so
-    opencode can resolve the files itself. All other tokens are resolved by
-    briefing.nvim and inlined as text before sending.
+    `#buffer`, `#buffers`, and `#file:<path>` are translated to
+    `@<relative-path>` references so opencode can resolve the files
+    itself; with any other tool (or `tool = nil`, the active session),
+    every token is resolved by briefing.nvim and inlined as text
+    before sending. With a pinned tool, an already-running local
+    session is reused when one exists, otherwise a new local session
+    is created for it.
 
 >lua
     require("briefing").setup({
@@ -443,32 +500,78 @@ sidekick path (below), where `#buffer`/`#file:` become `@refs` for opencode.
 Requires `folke/sidekick.nvim` to be installed and configured. The default
 `terminal` adapter needs no plugins.
 
+`custom`~                                                                  [1]
+    Set `adapter.name` to a table with a `send` function to deliver the
+    prompt yourself. `send` receives the trimmed prompt with `@path`
+    rewritten to `#file:path` (tokens unresolved, indexing that text),
+    the parsed tokens, and the previous window id. An unknown adapter
+    name, or a table without `send`, falls back to the `callback`
+    adapter with an error notification. Return `false` from `send` to
+    keep the briefing window open (async send: close it yourself with
+    `require("briefing").close()` when done).
+
+>lua
+    require("briefing").setup({
+      adapter = {
+        name = {
+          send = function(raw_text, tokens, prev_winid)
+            local context = require("briefing.context")
+            local function replace(token)
+              return context.resolve(token, prev_winid)
+            end
+            local resolved =
+              context.substitute(raw_text, tokens, replace)
+            -- deliver `resolved` however you like
+          end,
+        },
+      },
+    })
+<
+
 ==============================================================================
 12. LUA API                                                  *briefing-lua-api*
 
 >lua
     require("briefing").open()                       -- open empty window
     require("briefing").open({ template = "name" })  -- open with template
-    require("briefing").open({ content = "text" })   -- open with content
+    require("briefing").open({ content = "text" })   -- open with content (wins over template)
     require("briefing").send()                       -- send current buffer
+    require("briefing").apply_template("name")       -- replace briefing buffer with template
     require("briefing").close()                      -- close window
     require("briefing").reset()                      -- clear buffer
 <
+
+`apply_template` warns and does nothing when no briefing buffer is
+open in the current tab.
 
 ==============================================================================
 13. HIGHLIGHT GROUPS                              *briefing-highlight-groups*
 
 Tokens in the briefing buffer are highlighted:
 
-| Pattern              | Highlight Group   | Default Link       |
-| -------------------- | ----------------- | ------------------ |
-| `#context`           | `BriefingContext` | `@keyword`         |
-| `#context:suboption` | `BriefingContext` | `@keyword`         |
-|                      | + dimmed suboption|                    |
-| `@path`              | `BriefingResource`| `@string`          |
-| `http(s)://url`      | `BriefingUrl`     | `@markup.link.url` |
+| Pattern             | Highlight Group            | Default Link        |
+| ------------------- | -------------------------- | ------------------- |
+| `#context`          | `BriefingContext`          | `@keyword`          |
+| `:suboption` suffix | `BriefingContextSuboption` | `@comment` (dimmed) |
+| `@path`             | `BriefingResource`         | `@string`           |
+| `http(s)://url`     | `BriefingUrl`              | `@markup.link.url`  |
 
 Override these highlight groups in your colorscheme to customize appearance.
+
+==============================================================================
+14. DEVELOPMENT                                          *briefing-development*
+
+`:checkhealth briefing` reports the Neovim version, whether snacks.nvim
+is available for the picker, the configured adapter (and whether tmux
+is available for the terminal adapter's pane transport, or
+sidekick.nvim is installed for the opt-in sidekick adapter), and
+whether git is available for `#diff`.
+
+>bash
+    just test   # headless specs (single plain script, no dependencies)
+    just check  # format check (stylua), lint (luacheck), tests
+    just types  # EmmyLua type-check
+<
 
 ==============================================================================
 ACKNOWLEDGEMENTS                                    *briefing-acknowledgements*

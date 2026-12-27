@@ -4,7 +4,7 @@ local M = {}
 --- Set a keymap to `false` in your config to disable it entirely.
 ---@class briefing.Keymap
 ---@field [1] string            lhs – the key sequence to bind
----@field [2] string|fun()      action name ("send" | "close" | "reset") or a custom function
+---@field [2] string|fun()      action name ("send" | "close" | "reset" | "picker" | "template") or a custom function
 ---@field mode? string|string[]  mode characters concatenated (e.g. "ni" for normal + insert), or a list of modes. Default: "n"
 ---@field desc? string          human-readable description shown in which-key / :map
 
@@ -163,7 +163,11 @@ local defaults = {
   },
 
   --- Named keymaps for the briefing window.
+  --- Each entry is { lhs, action, mode?, desc? }; action is a built-in
+  --- action name ("send" | "close" | "reset" | "picker" | "template")
+  --- or a custom function.
   --- Set any entry to `false` to disable that binding.
+  --- mode is a string of mode characters ("ni" = normal + insert) or a list of modes.
   ---@type table<string, briefing.Keymap|false>
   keymaps = {
     send = { "<c-s>", "send", mode = "ni", desc = "send prompt to agent" },
