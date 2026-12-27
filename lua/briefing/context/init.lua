@@ -60,15 +60,20 @@ end
 
 --- Scan a suboption/path tail: word chars plus `./_~^-`, including `\ `
 --- escapes (the picker emits those for paths containing spaces).
+--- Windows drive-letter (`C:/`, `C:` + backslash) and UNC/rooted paths
+--- also carry `:` and `\` separators the generic class excludes.
 ---@param s string  text starting at the tail
 ---@return string tail
 ---@return integer length  bytes consumed
 local function scan_tail(s)
+  local is_windows_path = s:match("^%a:[/\\]") ~= nil or s:sub(1, 1) == "\\"
   local i = 1
   while i <= #s do
     local ch = s:sub(i, i)
     if ch == "\\" and s:sub(i + 1, i + 1) == " " then
       i = i + 2
+    elseif is_windows_path and (ch == "\\" or (ch == ":" and i == 2)) then
+      i = i + 1
     elseif ch:match("[%w%./_~^%-]") then
       i = i + 1
     else
@@ -115,7 +120,8 @@ function M.preprocess_at_refs(text)
       goto continue_pre
     end
 
-    -- Match the path after @ (must contain / or . to look like a path)
+    -- Match the path after @ (must contain / or . — or be a Windows
+    -- drive/UNC path — to look like a path)
     local path = scan_tail(result:sub(at_pos + 1))
     if path == "" then
       pos = at_pos + 1
@@ -124,7 +130,8 @@ function M.preprocess_at_refs(text)
     local trimmed_path, trimmed = trim_trailing_dots(path)
     path = trimmed_path
 
-    if not path:find("[./]") then
+    local looks_like_path = path:find("[./]") or path:match("^%a:[/\\]") or path:sub(1, 1) == "\\"
+    if not looks_like_path then
       pos = at_pos + 1
       goto continue_pre
     end

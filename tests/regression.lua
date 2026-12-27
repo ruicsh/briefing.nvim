@@ -54,6 +54,26 @@ return function(h)
     eq(tokens[1].suboption, "foo.lua", "trims ellipsis after suboption")
     tokens = context.parse("see #diff:a/.. ok")
     eq(tokens[1].suboption, "a/..", "keeps trailing parent segment")
+
+    -- Windows paths: drive-letter colon and backslash separators stay in the tail
+    tokens = context.parse("see #file:C:/Users/me/file.lua.")
+    eq(tokens[1].suboption, "C:/Users/me/file.lua", "parses Windows drive-letter path token")
+    tokens = context.parse("see #file:C:\\Users\\me\\file.lua ok")
+    eq(tokens[1].suboption, "C:\\Users\\me\\file.lua", "parses Windows backslash path token")
+    tokens = context.parse("see #file:\\\\server\\share\\file.lua ok")
+    eq(tokens[1].suboption, "\\\\server\\share\\file.lua", "parses UNC path token")
+    eq(
+      context.preprocess_at_refs("see @C:\\Users\\me\\file.lua ok"),
+      "see #file:C:\\Users\\me\\file.lua ok",
+      "converts @Windows backslash path"
+    )
+    eq(
+      context.preprocess_at_refs("see @C:/Users/me/file.lua ok"),
+      "see #file:C:/Users/me/file.lua ok",
+      "converts @Windows drive-letter path"
+    )
+    tokens = context.parse(context.preprocess_at_refs("see @C:\\dir\\file ok"))
+    eq(tokens[1].suboption, "C:\\dir\\file", "parses @Windows path without extension after conversion")
   end
 
   -- substitute: % safety and no rescanning of resolved content
