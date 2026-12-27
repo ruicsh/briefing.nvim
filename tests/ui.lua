@@ -586,12 +586,8 @@ return function(h)
         ui.open()
         local winid = vim.t.briefing_winid
         local win_config = vim.api.nvim_win_get_config(winid)
-        -- Border can be a string or a table of characters
-        eq(
-          type(win_config.border) == "string" or type(win_config.border) == "table",
-          true,
-          "uses default border for inline windows"
-        )
+        -- Default positional border is "none": reported as nil on older Neovim, "none" on newer.
+        eq(win_config.border == nil or win_config.border == "none", true, "uses default border for inline windows")
         reset()
       end
       test_case()

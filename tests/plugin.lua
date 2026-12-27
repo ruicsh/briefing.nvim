@@ -43,7 +43,12 @@ return function(h)
         pcall(vim.api.nvim_del_user_command, "Briefing")
         vim.cmd("source " .. plugin_path)
         local cmd = assert(vim.api.nvim_get_commands({})["Briefing"])
-        eq(cmd.desc, "Open the Briefing prompt window", ":Briefing command has the expected description")
+        -- Older Neovim reports the description as `definition`, newer as `desc`.
+        eq(
+          cmd.desc or cmd.definition,
+          "Open the Briefing prompt window",
+          ":Briefing command has the expected description"
+        )
         vim.g.loaded_briefing = nil
         pcall(vim.api.nvim_del_user_command, "Briefing")
       end
