@@ -120,7 +120,7 @@ local defaults = {
   ---@type table<string, briefing.Keymap|false>
   keymaps = {
     send = { "<c-s>", "send", mode = "ni", desc = "send prompt to agent" },
-    reset = { "<c-x>", "reset", mode = "ni", desc = "clear the buffer" },
+    reset = { "<c-c>", "reset", mode = "ni", desc = "clear the buffer" },
     close = { "q", "close", mode = "n", desc = "close the window" },
     picker = { "<Tab>", "picker", mode = "i", desc = "picker after :" },
     template = { "<c-t>", "template", mode = "ni", desc = "open template picker" },

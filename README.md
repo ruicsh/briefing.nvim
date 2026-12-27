@@ -26,13 +26,13 @@ Using [lazy.nvim](https://github.com/folke/lazy.nvim):
 ```lua
 {
   "ruicsh/briefing.nvim",
-  dependencies = {
-    "folke/snacks.nvim",
-  },
   keys = {
     { "<leader>b", "<cmd>Briefing<cr>", mode = { "n", "v" }, desc = "Open Briefing" },
   },
   opts = {},
+  dependencies = {
+    "folke/snacks.nvim",
+  },
 }
 ```
 
@@ -53,7 +53,7 @@ Using [lazy.nvim](https://github.com/folke/lazy.nvim):
 | ------- | ------------- | ------------------------------------ |
 | `<C-s>` | insert/normal | Send prompt to agent                 |
 | `q`     | normal        | Close window (content persists)      |
-| `<C-x>` | insert/normal | Reset buffer (clear all content)     |
+| `<C-c>` | insert/normal | Reset buffer (clear all content)     |
 | `<C-t>` | insert/normal | Open template picker                 |
 | `<Tab>` | insert        | Open picker after token or reference |
 
@@ -81,7 +81,7 @@ This works seamlessly with fugitive, gitsigns, or any tool that creates git diff
 ### Buffer lifecycle
 
 - Content **persists** when you close the window with `q` — reopening shows your previous draft
-- `<C-x>` clears the buffer completely
+- `<C-c>` clears the buffer completely
 - One buffer per tab, reused across open/close cycles
 
 ## Context Variables (`#`)
@@ -111,10 +111,10 @@ Context variables insert editor state into your prompt.
 
 Resources are explicit references to external content. Type `@` then `<tab>` to open a picker, or type the path manually. URLs are recognized as standalone tokens without a prefix.
 
-| Syntax            | Description                                                                      |
-| ----------------- | -------------------------------------------------------------------------------- |
-| `@<file-path>`    | Attach a specific file                                                           |
-| `@<folder-path>`  | Attach all files in a directory                                                  |
+| Syntax            | Description                                                                       |
+| ----------------- | --------------------------------------------------------------------------------- |
+| `@<file-path>`    | Attach a specific file                                                            |
+| `@<folder-path>`  | Attach all files in a directory                                                   |
 | `http(s)://<url>` | Reference a URL (left in the prompt for the agent to fetch; no `@` prefix needed) |
 
 ## Picker
@@ -244,7 +244,7 @@ local defaults = {
   ---@type table<string, briefing.Keymap|false>
   keymaps = {
     send        = { "<c-s>", "send",        mode = "ni", desc = "send prompt to agent" },
-    reset       = { "<c-x>", "reset",       mode = "ni", desc = "clear the buffer" },
+    reset       = { "<c-c>", "reset",       mode = "ni", desc = "clear the buffer" },
     close       = { "q",     "close",       mode = "n",  desc = "close the window" },
     picker      = { "<tab>", "picker",      mode = "i",  desc = "picker after :" },
     template    = { "<c-t>", "template",    mode = "ni", desc = "open template picker" },

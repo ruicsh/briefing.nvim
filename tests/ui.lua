@@ -617,7 +617,7 @@ return function(h)
     ---@param lhs string
     ---@return boolean
     local function has_keymap(mode, lhs)
-      -- Neovim normalises <c-x> to <C-X> in the keymap list
+      -- Neovim normalises <c-c> to <C-C> in the keymap list
       local normalised = vim.keycode(lhs)
       for _, km in ipairs(buf_keymaps(mode)) do
         if vim.keycode(km.lhs) == normalised then
@@ -972,11 +972,6 @@ return function(h)
         local bufnr = vim.t.briefing_bufnr
         vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "some text", "more text" })
         eq(ui.get_text(), "some text\nmore text", "clears the buffer content")
-
-        -- Trigger the reset keymap handler directly via feedkeys
-        vim.api.nvim_buf_call(bufnr, function()
-          vim.cmd("normal! \18") -- <C-X> is 0x18, but we invoke via keymap lhs
-        end)
 
         -- Invoke the action by looking it up from the keymap
         local km = config.options.keymaps.reset
