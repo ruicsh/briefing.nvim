@@ -6,13 +6,13 @@ briefing.nvim is for people who run their coding agent (`opencode`, `claude`, `c
 
 No other plugin is required to send. If you already use [sidekick.nvim](https://github.com/folke/sidekick.nvim), an opt-in sidekick adapter is included.
 
-![Composing a prompt about a status filter that never reaches the request (keys shown on screen): the briefing float collects the question with a `#diff` and an `@src/db.lua` reference, closes and reopens with the draft intact, then `<C-s>` — with two agent instances running, briefing asks which should receive it, and the resolved prompt lands in the chosen acme-api instance](assets/demo.gif)
+![Composing a prompt about a status filter that never reaches the request (keys shown on screen): the briefing float collects the question, completing `#diff:unstaged` via `<Tab>` autocomplete and picking `@src/db.lua` in the file picker, closes and reopens with the draft intact, then `<C-s>` — with two agent instances running, briefing asks which should receive it, and the resolved prompt lands in the chosen acme-api instance](assets/demo.gif)
 
 ## Features
 
 - Floating markdown window tuned for writing prompts (wrap, line breaks, no code autocompletion)
-- Context variables (`#buffer`, `#buffers`, `#diagnostics`, `#diff`, `#filepath`, `#selection`, `#quickfix`, `#file`) that resolve editor state into your prompt
-- Resource references (`@<file>`, `@<folder>`, `http(s)://url`) for attaching external content
+- Context variables (`#buffer`, `#buffers`, `#diagnostics`, `#diff`, `#filepath`, `#selection`, `#quickfix`, `#file`) that resolve editor state into your prompt — `<Tab>` after `#` autocompletes names and suboptions
+- Resource references (`@<file>`, `@<folder>`, `http(s)://url`): `@path` is shorthand for `#file:path`; both inline file contents into the prompt
 - Interactive file and buffer pickers — fuzzy picker via snacks.picker when installed, built-in `vim.ui.select` fallback otherwise
 - Built-in terminal adapter (default): bracketed-pastes into your agent's in-Neovim terminal job, a tmux pane you pick from a list, or a freshly spawned split — clipboard/callback and opt-in sidekick adapters also included
 - Reusable prompt templates
@@ -64,13 +64,13 @@ Using [lazy.nvim](https://github.com/folke/lazy.nvim):
 | `q`     | normal        | Close window (content persists)      |
 | `<C-c>` | insert/normal | Reset buffer (clear all content)     |
 | `<C-t>` | insert/normal | Open template picker                 |
-| `<Tab>` | insert        | Open picker after token or reference |
+| `<Tab>` | insert        | Picker after token/reference; autocomplete after `#` |
 
 ### Workflow
 
 1. Open the briefing window with `:Briefing`
 2. Write your prompt in natural language
-3. Add context with `#` variables (e.g. `#buffer`, `#diagnostics`)
+3. Add context with `#` variables (e.g. `#buffer`, `#diagnostics`) — type `#` then `<Tab>` to autocomplete, again after `:` for suboptions
 4. Reference files with `@` or `#file:<Tab>` to open a picker
 5. Press `<C-s>` to resolve all tokens and send the prompt to your agent
 
@@ -93,49 +93,53 @@ This works seamlessly with fugitive, gitsigns, or any tool that creates git diff
 - `<C-c>` clears the buffer completely
 - One buffer per tab, reused across open/close cycles
 
-## Context Variables (`#`)
+## Context variables (`#`) and resources (`@`)
 
-Context variables insert editor state into your prompt.
+One token system, two prefixes by provenance:
 
-| Variable              | Description                                    | Notes                                                              |
-| --------------------- | ---------------------------------------------- | ------------------------------------------------------------------ |
-| `#buffer`             | Current buffer contents                        | —                                                                  |
-| `#buffers`            | All listed buffers contents                    | Excludes unlisted, unnamed, and briefing buffers                   |
-| `#selection`          | Visual selection captured when Briefing opened | Resolves to empty if no selection was active                       |
-| `#diagnostics`        | LSP diagnostics for current buffer (default)   | Same as `#diagnostics:buffer`                                      |
-| `#diagnostics:buffer` | LSP diagnostics for current buffer             | —                                                                  |
-| `#diagnostics:all`    | LSP diagnostics for entire workspace           | —                                                                  |
-| `#diff`               | Changed portions of current buffer (default)   | Same as `#diff:buffer`; in git diff buffers, uses buffer content   |
-| `#diff:staged`        | Staged changes                                 | —                                                                  |
-| `#diff:buffer`        | Changed portions of current buffer             | `<Tab>` opens buffer picker                                        |
-| `#diff:hunk`          | Hunk at cursor position                        | Works in normal buffers, diff mode, fugitive, and git diff buffers |
-| `#diff:<file>`        | Diff for a specific file                       | e.g. `#diff:src/foo.lua`                                           |
-| `#diff:<sha>`         | Diff for a specific commit                     | e.g. `#diff:abc123`                                                |
-| `#file:<path>`        | A specific file's content                      | `<Tab>` opens file picker                                          |
-| `#filepath`           | Relative path to the current file              | Resolves to empty for unnamed buffers                              |
-| `#filepath:absolute`  | Absolute path to the current file              | —                                                                  |
-| `#quickfix`           | Quickfix list contents                         | —                                                                  |
+- `#` names **editor state** only briefing can supply — current buffer, selection, diagnostics, git diff, quickfix, filepath. Briefing expands each inline as text before sending.
+- `@<path>` names **disk content** — a file or folder. `@src/db.lua` is shorthand for `#file:src/db.lua`; both read from disk and inline contents as fenced text. The agent receives file contents, not the reference.
+- Bare `http(s)://url` is the exception: left in the prompt untouched for the agent to fetch.
 
-## Resources (`@`)
+Type `#` then `<Tab>` to autocomplete variable names, and `<Tab>` again after `:` to autocomplete suboptions (`#diff:st<Tab>` → `#diff:staged`).
 
-Resources are explicit references to external content. Type `@` then `<tab>` to open a picker, or type the path manually. URLs are recognized as standalone tokens without a prefix.
-
-| Syntax            | Description                                                                       |
-| ----------------- | --------------------------------------------------------------------------------- |
-| `@<file-path>`    | Attach a specific file                                                            |
-| `@<folder-path>`  | Attach all files in a directory                                                   |
-| `http(s)://<url>` | Reference a URL (left in the prompt for the agent to fetch; no `@` prefix needed) |
+| Syntax              | Description                                    | Notes                                                              |
+| ------------------- | ---------------------------------------------- | ------------------------------------------------------------------ |
+| `#buffer`           | Current buffer contents                        | —                                                                  |
+| `#buffers`          | All listed buffers contents                    | Excludes unlisted, unnamed, and briefing buffers                   |
+| `#selection`        | Visual selection captured when Briefing opened | Resolves to empty if no selection was active                       |
+| `#diagnostics`      | LSP diagnostics for current buffer (default)   | Same as `#diagnostics:buffer`                                      |
+| `#diagnostics:buffer` | LSP diagnostics for current buffer           | —                                                                  |
+| `#diagnostics:all`  | LSP diagnostics for entire workspace           | —                                                                  |
+| `#diff`             | Changed portions of current buffer (default)   | Same as `#diff:buffer`; in git diff buffers, uses buffer content   |
+| `#diff:staged`      | Staged changes                                 | —                                                                  |
+| `#diff:unstaged`    | Unstaged changes                               | —                                                                  |
+| `#diff:buffer`      | Changed portions of current buffer             | `<Tab>` opens buffer picker                                        |
+| `#diff:hunk`        | Hunk at cursor position                        | Works in normal buffers, diff mode, fugitive, and git diff buffers |
+| `#diff:<file>`      | Diff for a specific file                       | e.g. `#diff:src/foo.lua`                                           |
+| `#diff:<sha>`       | Diff for a specific commit                     | e.g. `#diff:abc123`                                                |
+| `#file:<path>`      | A specific file's content                      | Same as `@<path>`; `<Tab>` opens file picker                       |
+| `#filepath`         | Relative path to the current file              | Resolves to empty for unnamed buffers                              |
+| `#filepath:absolute` | Absolute path to the current file             | —                                                                  |
+| `#quickfix`         | Quickfix list contents                         | —                                                                  |
+| `@<file-path>`      | Attach a specific file                         | Same as `#file:<path>`; `<Tab>` opens file picker                  |
+| `@<folder-path>`    | Attach all files in a directory                | Recursive                                                        |
+| `http(s)://<url>`   | Reference a URL                                | Left in prompt for agent to fetch; no `@` prefix needed            |
 
 ## Picker
 
-When `<Tab>` is pressed after a token that accepts input, an interactive picker opens:
+What `<Tab>` does depends on what precedes the cursor:
 
-| Trigger              | Picker        | Result                                       |
-| -------------------- | ------------- | -------------------------------------------- |
-| `#file:<Tab>`        | File picker   | `#file:src/foo.lua` (multi-select supported) |
-| `@<Tab>`             | File picker   | `@src/foo.lua`                               |
-| `#buffer:<Tab>`      | Buffer picker | Select from open buffers                     |
-| `#diff:buffer:<Tab>` | Buffer picker | `#file:path/to/buffer`                       |
+| Trigger                    | Picker              | Result                                       |
+| -------------------------- | ------------------- | -------------------------------------------- |
+| `#<Tab>`, `#di<Tab>`       | Context autocomplete | Completed token, e.g. `#diagnostics`        |
+| `#diff:<Tab>`, `#diff:st<Tab>` | Suboption autocomplete | `#diff:staged`                          |
+| `#file:<Tab>`              | File picker         | `#file:src/foo.lua` (multi-select supported) |
+| `@<Tab>`                   | File picker         | `@src/foo.lua`                               |
+| `#buffer:<Tab>`            | Buffer picker       | Select from open buffers                     |
+| `#diff:buffer:<Tab>`       | Buffer picker       | `#file:path/to/buffer`                       |
+
+Autocomplete uses Neovim's insert-completion popup: `<C-n>`/`<C-p>` to move, `<CR>` or `<C-y>` to accept, and typing more characters keeps filtering. `<Tab>` anywhere else inserts a literal tab.
 
 Multi-select in the file picker produces separate tokens: `#file:a.lua #file:b.lua`.
 
@@ -295,7 +299,7 @@ local defaults = {
     send        = { "<c-s>", "send",        mode = "ni", desc = "send prompt to agent" },
     reset       = { "<c-c>", "reset",       mode = "ni", desc = "clear the buffer" },
     close       = { "q",     "close",       mode = "n",  desc = "close the window" },
-    picker      = { "<tab>", "picker",      mode = "i",  desc = "picker after :" },
+    picker      = { "<tab>", "picker",      mode = "i",  desc = "picker / autocomplete" },
     template    = { "<c-t>", "template",    mode = "ni", desc = "open template picker" },
   },
 
@@ -310,7 +314,7 @@ local defaults = {
 
 ## Adapters
 
-Adapters deliver the resolved prompt to your agent. Tokens are always resolved inline as text, except on the sidekick path (below).
+Adapters deliver the resolved prompt to your agent. Tokens — including `@path` references — are always resolved inline as text, except on the sidekick path (below), where `#buffer`/`#file:` become `@refs` for opencode.
 
 ### `terminal` (default)
 
