@@ -24,60 +24,6 @@ local function format_file(display_path, lines)
   return ("File: %s (lines 1-%d)\n%s"):format(display_path, line_count, util.fenced(lang, content))
 end
 
---- Files under `root` according to git (tracked + untracked, honor
---- .gitignore), or nil when `root` is not in a git worktree.
----@param root string  absolute directory path (no trailing slash)
----@return string[]|nil
-local function git_entries(root)
-  if vim.fn.executable("git") ~= 1 then
-    return nil
-  end
-  local ok, obj = pcall(vim.system, {
-    "git",
-    "-C",
-    root,
-    "ls-files",
-    "-z",
-    "--cached",
-    "--others",
-    "--exclude-standard",
-    "--",
-    ".",
-  }, { text = true })
-  ---@cast obj briefing.SystemObj
-  if not ok then
-    return nil
-  end
-  local completed = obj:wait(10000)
-  if not completed or completed.code ~= 0 then
-    return nil
-  end
-  local entries = {}
-  for _, entry in ipairs(vim.split(completed.stdout or "", "\0", { plain = true })) do
-    if entry ~= "" then
-      local abs = root .. "/" .. entry
-      if vim.fn.filereadable(abs) == 1 then
-        entries[#entries + 1] = abs
-      end
-    end
-  end
-  return entries
-end
-
---- Whether any relative path segment is hidden (dot-prefixed).
----@param path string
----@param root string
----@return boolean
-local function has_hidden_segment(path, root)
-  local relative = path:sub(#root + 2)
-  for segment in relative:gmatch("[^/\\]+") do
-    if segment:sub(1, 1) == "." then
-      return true
-    end
-  end
-  return false
-end
-
 --- Whether the first chunk of a file looks binary (contains a NUL byte).
 ---@param path string
 ---@return boolean
@@ -100,14 +46,9 @@ end
 local function format_dir(dir, display_dir)
   local root = dir:gsub("/$", "")
   local disp = display_dir:gsub("/$", "")
-  local entries = git_entries(root)
+  local entries = util.git_entries(root)
   if not entries then
-    entries = {}
-    for _, entry in ipairs(vim.fn.globpath(root, "**/*", false, true)) do
-      if vim.fn.filereadable(entry) == 1 and not has_hidden_segment(entry, root) then
-        entries[#entries + 1] = entry
-      end
-    end
+    entries = util.glob_files(root)
   end
   table.sort(entries)
 

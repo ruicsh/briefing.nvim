@@ -882,6 +882,230 @@ return function(h)
       end
     end
 
+    -- open_picker() builtin fallback (no snacks)
+    do
+      ---@type table
+      local captured = {}
+      local orig_get_current_buf = vim.api.nvim_get_current_buf
+      local orig_get_current_win = vim.api.nvim_get_current_win
+      local orig_buf_get_lines = vim.api.nvim_buf_get_lines
+      local orig_buf_set_lines = vim.api.nvim_buf_set_lines
+      local orig_win_is_valid = vim.api.nvim_win_is_valid
+      local orig_set_current_win = vim.api.nvim_set_current_win
+      local orig_list_bufs = vim.api.nvim_list_bufs
+      local orig_buf_get_name = vim.api.nvim_buf_get_name
+      local orig_schedule = vim.schedule
+      local orig_cmd = vim.cmd
+      local orig_getcwd = vim.fn.getcwd
+      local orig_executable = vim.fn.executable
+      local orig_filereadable = vim.fn.filereadable
+      local orig_globpath = vim.fn.globpath
+      local orig_system = vim.system
+      local orig_ui_select = vim.ui.select
+
+      local function setup(initial_line)
+        captured = {
+          items = nil,
+          lines = nil,
+          set_lines_called = false,
+          choose = function()
+            return nil
+          end,
+        }
+        vim.api.nvim_get_current_buf = function()
+          return 1
+        end
+        vim.api.nvim_get_current_win = function()
+          return 1
+        end
+        vim.api.nvim_buf_get_lines = function()
+          return { initial_line }
+        end
+        vim.api.nvim_buf_set_lines = function(_, _, _, _, lines)
+          captured.lines = lines
+          captured.set_lines_called = true
+        end
+        vim.api.nvim_win_is_valid = function()
+          return true
+        end
+        vim.api.nvim_set_current_win = function() end
+        vim.api.nvim_list_bufs = function()
+          return { 1, 2, 3, 4, 5, 6, 7 }
+        end
+        vim.api.nvim_buf_get_name = function(buf)
+          if buf == 2 then
+            return "/home/user/project/lua/test.lua"
+          end
+          if buf == 4 then
+            return "term:///home/user/project//1:zsh"
+          end
+          return ""
+        end
+        vim.bo = {
+          [1] = { buflisted = true, buftype = "", filetype = "briefing" },
+          [2] = { buflisted = true, buftype = "", filetype = "lua" },
+          [3] = { buflisted = true, buftype = "", filetype = "lua" },
+          [4] = { buflisted = true, buftype = "terminal", filetype = "terminal" },
+          [5] = { buflisted = true, buftype = "help", filetype = "help" },
+          [6] = { buflisted = true, buftype = "", filetype = "briefing" },
+          [7] = { buflisted = false, buftype = "", filetype = "lua" },
+        }
+        vim.schedule = function(fn)
+          fn()
+        end
+        vim.cmd = function() end
+        vim.fn.getcwd = function()
+          return "/home/user/project"
+        end
+        vim.fn.executable = function(cmd)
+          return cmd == "git" and 1 or 0
+        end
+        vim.fn.filereadable = function()
+          return 1
+        end
+        vim.system = function(_args, _opts, on_exit)
+          local completed = { code = 0, stdout = "lua/a.lua\0lua/b.lua\0" }
+          if on_exit then
+            on_exit(completed)
+          end
+          return {
+            wait = function()
+              return completed
+            end,
+          }
+        end
+        vim.ui.select = function(items, _opts, on_choice)
+          captured.items = items
+          local choice = captured.choose
+          if type(choice) == "function" then
+            choice = choice(items)
+          end
+          on_choice(choice)
+        end
+        package.loaded["snacks"] = nil
+        package.preload["snacks"] = nil
+      end
+
+      local function restore()
+        vim.api.nvim_get_current_buf = orig_get_current_buf
+        vim.api.nvim_get_current_win = orig_get_current_win
+        vim.api.nvim_buf_get_lines = orig_buf_get_lines
+        vim.api.nvim_buf_set_lines = orig_buf_set_lines
+        vim.api.nvim_win_is_valid = orig_win_is_valid
+        vim.api.nvim_set_current_win = orig_set_current_win
+        vim.api.nvim_list_bufs = orig_list_bufs
+        vim.api.nvim_buf_get_name = orig_buf_get_name
+        vim.schedule = orig_schedule
+        vim.cmd = orig_cmd
+        vim.fn.getcwd = orig_getcwd
+        vim.fn.executable = orig_executable
+        vim.fn.filereadable = orig_filereadable
+        vim.fn.globpath = orig_globpath
+        vim.system = orig_system
+        vim.ui.select = orig_ui_select
+        vim.bo = real_bo
+        package.loaded["snacks"] = nil
+        package.preload["snacks"] = nil
+      end
+
+      -- file fallback lists git files and inserts the chosen one
+      do
+        setup("Check #file:")
+        captured.choose = function(items)
+          return items[2]
+        end
+        picker.open_picker({ type = "file", pattern = "file", start_col = 7, line_nr = 1 })
+        eq(captured.items and captured.items[1], "/home/user/project/lua/a.lua", "builtin fallback lists git files")
+        eq(captured.lines and captured.lines[1], "Check #file:lua/b.lua ", "builtin fallback inserts chosen file")
+        restore()
+      end
+
+      -- buffer fallback lists named buffers besides the briefing buffer
+      do
+        setup("Check #buffer:")
+        captured.choose = function(items)
+          return items[1]
+        end
+        picker.open_picker({ type = "buffer", pattern = "buffer", start_col = 7, line_nr = 1 })
+        eq(
+          captured.items and #captured.items,
+          1,
+          "builtin fallback lists only listed normal named buffers besides briefing"
+        )
+        eq(captured.lines and captured.lines[1], "Check #file:lua/test.lua ", "builtin fallback inserts chosen buffer")
+        restore()
+      end
+
+      -- cancelling the fallback leaves the line untouched
+      do
+        setup("Check #file:")
+        picker.open_picker({ type = "file", pattern = "file", start_col = 7, line_nr = 1 })
+        eq(captured.set_lines_called, false, "builtin fallback cancel leaves line untouched")
+        restore()
+      end
+
+      -- without git, file listing falls back to rg (async)
+      do
+        setup("Check #file:")
+        vim.fn.executable = function(cmd)
+          return cmd == "rg" and 1 or 0
+        end
+        vim.system = function(args, _opts, on_exit)
+          eq(args[1], "rg", "builtin fallback without git uses rg")
+          if on_exit then
+            on_exit({ code = 0, stdout = "lua/rg.lua\n" })
+          end
+          return {}
+        end
+        captured.choose = function(items)
+          return items[1]
+        end
+        picker.open_picker({ type = "file", pattern = "file", start_col = 7, line_nr = 1 })
+        eq(captured.items and captured.items[1], "/home/user/project/lua/rg.lua", "builtin fallback lists rg files")
+        eq(captured.lines and captured.lines[1], "Check #file:lua/rg.lua ", "builtin fallback inserts rg file")
+        restore()
+      end
+
+      -- without git/rg/fd, file listing falls back to glob (hidden excluded)
+      do
+        setup("Check #file:")
+        vim.fn.executable = function()
+          return 0
+        end
+        vim.fn.globpath = function()
+          return {
+            "/home/user/project/lua/glob.lua",
+            "/home/user/project/.git/config",
+            "/home/user/project/.hidden/secret.lua",
+            "/home/user/project/lua/.hidden.lua",
+          }
+        end
+        captured.choose = function(items)
+          return items[1]
+        end
+        picker.open_picker({ type = "file", pattern = "file", start_col = 7, line_nr = 1 })
+        eq(captured.items and #captured.items, 1, "builtin fallback glob excludes hidden paths")
+        eq(captured.lines and captured.lines[1], "Check #file:lua/glob.lua ", "builtin fallback inserts glob file")
+        restore()
+      end
+
+      -- snacks appearing after a fallback use is picked up on the next open
+      do
+        setup("Check #file:")
+        local snacks_called = false
+        package.loaded["snacks"] = {
+          picker = {
+            files = function(_)
+              snacks_called = true
+            end,
+          },
+        }
+        picker.open_picker({ type = "file", pattern = "file", start_col = 7, line_nr = 1 })
+        eq(snacks_called, true, "picker re-detects snacks on each open")
+        restore()
+      end
+    end
+
     -- on_tab()
     do
       ---@type any

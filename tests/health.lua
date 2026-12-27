@@ -11,7 +11,7 @@ return function(h)
   local config = require("briefing.config")
 
   local function new_reporter()
-    local warns, errors = {}, 0
+    local warns, infos, errors = {}, {}, 0
     local reporter = {
       start = function() end,
       ok = function() end,
@@ -21,11 +21,13 @@ return function(h)
       error = function()
         errors = errors + 1
       end,
-      info = function() end,
+      info = function(msg)
+        infos[#infos + 1] = msg
+      end,
     }
     return reporter, warns, function()
       return errors
-    end
+    end, infos
   end
 
   -- snacks present: no warnings about the picker, no errors.
@@ -39,13 +41,19 @@ return function(h)
     "health: installed snacks is not warned about"
   )
 
-  -- snacks absent: warned about, never an error.
+  -- snacks absent: reported as info (builtin picker fallback), never an error.
   package.loaded["snacks"] = nil
   package.preload["snacks"] = nil
-  reporter, warns, get_errors = new_reporter()
+  local infos
+  reporter, warns, get_errors, infos = new_reporter()
   health.check(reporter)
   eq(get_errors(), 0, "health: missing snacks is not an error")
-  contains(table.concat(warns, "\n"), "snacks.nvim not found", "health: missing snacks warns by name")
+  contains(table.concat(infos, "\n"), "snacks.nvim not found", "health: missing snacks reported by name")
+  contains(table.concat(infos, "\n"), "vim.ui.select fallback", "health: missing snacks mentions builtin fallback")
+  check(
+    not table.concat(warns, "\n"):find("snacks.nvim not found", 1, true),
+    "health: missing snacks is not warned about"
+  )
 
   -- default (terminal) adapter: sidekick is irrelevant and never warned about.
   config.setup()

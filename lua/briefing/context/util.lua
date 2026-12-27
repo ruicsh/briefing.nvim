@@ -111,6 +111,82 @@ function M.relative_path(name)
   return name
 end
 
+--- Parse `git ls-files -z` output into absolute readable paths under `root`.
+---@param root string  absolute directory path (no trailing slash)
+---@param stdout string  NUL-separated paths relative to `root`
+---@return string[]
+function M.parse_git_entries(root, stdout)
+  local entries = {}
+  for _, entry in ipairs(vim.split(stdout, "\0", { plain = true })) do
+    if entry ~= "" then
+      local abs = root .. "/" .. entry
+      if vim.fn.filereadable(abs) == 1 then
+        entries[#entries + 1] = abs
+      end
+    end
+  end
+  return entries
+end
+
+--- Files under `root` according to git (tracked + untracked, honor
+--- .gitignore), or nil when `root` is not in a git worktree.
+---@param root string  absolute directory path (no trailing slash)
+---@return string[]|nil
+function M.git_entries(root)
+  if vim.fn.executable("git") ~= 1 then
+    return nil
+  end
+  local ok, obj = pcall(vim.system, {
+    "git",
+    "-C",
+    root,
+    "ls-files",
+    "-z",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+    "--",
+    ".",
+  }, { text = true })
+  ---@cast obj briefing.SystemObj
+  if not ok then
+    return nil
+  end
+  local completed = obj:wait(10000)
+  if not completed or completed.code ~= 0 then
+    return nil
+  end
+  return M.parse_git_entries(root, completed.stdout or "")
+end
+
+--- Whether any relative path segment is hidden (dot-prefixed).
+---@param path string
+---@param root string
+---@return boolean
+local function has_hidden_segment(path, root)
+  local relative = path:sub(#root + 2)
+  for segment in relative:gmatch("[^/\\]+") do
+    if segment:sub(1, 1) == "." then
+      return true
+    end
+  end
+  return false
+end
+
+--- Readable files under `root` from glob (hidden paths excluded), sorted.
+---@param root string  absolute directory path (no trailing slash)
+---@return string[]
+function M.glob_files(root)
+  local entries = {}
+  for _, entry in ipairs(vim.fn.globpath(root, "**/*", false, true)) do
+    if vim.fn.filereadable(entry) == 1 and not has_hidden_segment(entry, root) then
+      entries[#entries + 1] = entry
+    end
+  end
+  table.sort(entries)
+  return entries
+end
+
 --- Format a single buffer's content as a fenced code block with header.
 ---@param bufnr integer
 ---@return string|nil  nil if buffer is invalid

@@ -131,6 +131,147 @@ local function replace_with_paths(bufnr, winid, line_nr, start_col, pattern, pat
   end)
 end
 
+--- Last-resort file listing for the builtin fallback picker, when
+--- neither git nor rg/fd is available: synchronous glob (hidden paths
+--- excluded). Only reached outside git worktrees without rg/fd.
+---@param root string
+---@param on_items fun(items: string[])
+local function list_files_glob(root, on_items)
+  on_items(util.glob_files(root))
+end
+
+--- File listing via rg/fd (async, honors .gitignore where applicable),
+--- falling back to glob when neither tool is available.
+---@param root string
+---@param on_items fun(items: string[])
+local function list_files_tool(root, on_items)
+  local tools = { { "rg", "--files" }, { "fd", "--type", "f" } }
+  for _, cmd in ipairs(tools) do
+    if vim.fn.executable(cmd[1]) == 1 then
+      local ok = pcall(vim.system, cmd, { cwd = root, text = true }, function(completed)
+        vim.schedule(function()
+          if completed.code ~= 0 then
+            list_files_glob(root, on_items)
+            return
+          end
+          local entries = {}
+          for _, entry in ipairs(vim.split(completed.stdout or "", "\n", { plain = true })) do
+            local relative = entry:gsub("^%./", "")
+            if relative ~= "" then
+              local abs = root .. "/" .. relative
+              if vim.fn.filereadable(abs) == 1 then
+                entries[#entries + 1] = abs
+              end
+            end
+          end
+          on_items(entries)
+        end)
+      end)
+      if ok then
+        return
+      end
+    end
+  end
+  list_files_glob(root, on_items)
+end
+
+--- Files under the cwd for the builtin fallback picker, listed
+--- asynchronously: git tracked + untracked (honoring .gitignore)
+--- first, then rg/fd, then glob. Never blocks on a subprocess.
+---@param on_items fun(items: string[])
+local function list_files_async(on_items)
+  local root = vim.fn.getcwd():gsub("/$", "")
+
+  if vim.fn.executable("git") == 1 then
+    local ok = pcall(vim.system, {
+      "git",
+      "-C",
+      root,
+      "ls-files",
+      "-z",
+      "--cached",
+      "--others",
+      "--exclude-standard",
+      "--",
+      ".",
+    }, { text = true }, function(completed)
+      vim.schedule(function()
+        if completed.code ~= 0 then
+          list_files_tool(root, on_items)
+          return
+        end
+        on_items(util.parse_git_entries(root, completed.stdout or ""))
+      end)
+    end)
+    if ok then
+      return
+    end
+  end
+
+  list_files_tool(root, on_items)
+end
+
+--- Listed, named, normal buffers (excluding `exclude_bufnr` and any
+--- briefing buffer) for the builtin fallback picker. Mirrors the
+--- `#buffers` resolver filters.
+---@param exclude_bufnr integer
+---@return string[] absolute paths
+local function list_buffers(exclude_bufnr)
+  local entries = {}
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if
+      buf ~= exclude_bufnr
+      and vim.bo[buf].buflisted
+      and vim.bo[buf].buftype == ""
+      and vim.bo[buf].filetype ~= "briefing"
+    then
+      local name = vim.api.nvim_buf_get_name(buf)
+      if name ~= "" then
+        entries[#entries + 1] = name
+      end
+    end
+  end
+  return entries
+end
+
+---@class briefing.BuiltinPickerArgs
+---@field type string
+---@field bufnr integer
+---@field apply_paths fun(paths: string[])
+---@field restore_cursor fun()
+
+--- Builtin `vim.ui.select` picker, used when snacks.picker is
+--- unavailable. Single-select; file listing is async.
+---@param args briefing.BuiltinPickerArgs
+local function open_builtin_picker(args)
+  local is_file = args.type == "file"
+
+  local function show(items)
+    if #items == 0 then
+      vim.notify("Briefing: no " .. (is_file and "files" or "buffers") .. " found for picker", vim.log.levels.WARN)
+      return
+    end
+    vim.ui.select(items, {
+      prompt = is_file and "Briefing file: " or "Briefing buffer: ",
+      format_item = function(path)
+        return util.relative_path(path)
+      end,
+    }, function(choice)
+      if choice then
+        args.apply_paths({ choice })
+      else
+        args.restore_cursor()
+      end
+    end)
+  end
+
+  if is_file then
+    list_files_async(show)
+  else
+    show(list_buffers(args.bufnr))
+  end
+end
+
 --- Options for open_picker().
 ---@class briefing.PickerOpts
 ---@field type? "file"|"buffer"
@@ -138,7 +279,10 @@ end
 ---@field start_col? integer
 ---@field line_nr? integer
 
---- Open the snacks picker for file or buffer selection.
+--- Open the picker for file or buffer selection. Uses snacks.picker
+--- when installed (fuzzy filtering, multi-select); otherwise falls
+--- back to the builtin `vim.ui.select` (single-select), so no picker
+--- plugin is required.
 ---@param opts? briefing.PickerOpts
 function M.open_picker(opts)
   local picker_opts = opts or {}
@@ -151,13 +295,55 @@ function M.open_picker(opts)
 
   dlog("open_picker: type=" .. picker_type .. " pattern=" .. pattern)
 
-  local ok, snacks = pcall(require, "snacks")
-  if not ok or not snacks.picker then
-    vim.notify("Briefing: snacks.nvim is required for picker", vim.log.levels.WARN)
-    return
+  local function apply_paths(paths)
+    if #paths == 0 then
+      return
+    end
+
+    -- Recalculate start_col if not provided
+    if not start_col then
+      local line = vim.api.nvim_buf_get_lines(bufnr, line_nr - 1, line_nr, false)[1] or ""
+      local _, pattern_col
+      if pattern == "@" then
+        _, pattern_col = M.get_at_pattern(line, #line)
+      elseif picker_type == "file" then
+        _, pattern_col = M.get_file_pattern(line, #line)
+      else
+        _, pattern_col = M.get_buffer_pattern(line, #line)
+      end
+      start_col = pattern_col
+    end
+
+    replace_with_paths(bufnr, winid, line_nr, start_col, pattern, paths)
   end
 
-  local picker_fn = picker_type == "file" and snacks.picker.files or snacks.picker.buffers
+  local function restore_cursor()
+    vim.schedule(function()
+      if vim.api.nvim_win_is_valid(winid) then
+        vim.api.nvim_set_current_win(winid)
+        local typed_prefix_len = pattern == "@" and 1 or (#pattern + 2)
+        local col_after = start_col and (start_col - 1 + typed_prefix_len) or 1
+        pcall(vim.api.nvim_win_set_cursor, winid, { line_nr, col_after })
+        vim.cmd("startinsert")
+      end
+    end)
+  end
+
+  local ok, snacks = pcall(require, "snacks")
+  local picker_fn = nil
+  if ok and snacks.picker then
+    picker_fn = picker_type == "file" and snacks.picker.files or snacks.picker.buffers
+  end
+
+  if type(picker_fn) ~= "function" then
+    open_builtin_picker({
+      apply_paths = apply_paths,
+      bufnr = bufnr,
+      restore_cursor = restore_cursor,
+      type = picker_type,
+    })
+    return
+  end
 
   local picker_ok, err = pcall(picker_fn, {
     hidden = picker_type == "buffer",
@@ -178,36 +364,10 @@ function M.open_picker(opts)
         end
       end
 
-      if #paths == 0 then
-        return
-      end
-
-      -- Recalculate start_col if not provided
-      if not start_col then
-        local line = vim.api.nvim_buf_get_lines(bufnr, line_nr - 1, line_nr, false)[1] or ""
-        local _, pattern_col
-        if pattern == "@" then
-          _, pattern_col = M.get_at_pattern(line, #line)
-        elseif picker_type == "file" then
-          _, pattern_col = M.get_file_pattern(line, #line)
-        else
-          _, pattern_col = M.get_buffer_pattern(line, #line)
-        end
-        start_col = pattern_col
-      end
-
-      replace_with_paths(bufnr, winid, line_nr, start_col, pattern, paths)
+      apply_paths(paths)
     end,
     on_close = function(_)
-      vim.schedule(function()
-        if vim.api.nvim_win_is_valid(winid) then
-          vim.api.nvim_set_current_win(winid)
-          local typed_prefix_len = pattern == "@" and 1 or (#pattern + 2)
-          local col_after = start_col and (start_col - 1 + typed_prefix_len) or 1
-          pcall(vim.api.nvim_win_set_cursor, winid, { line_nr, col_after })
-          vim.cmd("startinsert")
-        end
-      end)
+      restore_cursor()
     end,
   })
 

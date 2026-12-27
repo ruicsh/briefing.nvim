@@ -11,14 +11,14 @@ No other plugin is required to send. If you already use [sidekick.nvim](https://
 - Floating markdown window tuned for writing prompts (wrap, line breaks, no code autocompletion)
 - Context variables (`#buffer`, `#buffers`, `#diagnostics`, `#diff`, `#filepath`, `#selection`, `#quickfix`, `#file`) that resolve editor state into your prompt
 - Resource references (`@<file>`, `@<folder>`, `http(s)://url`) for attaching external content
-- Interactive file and directory pickers via snacks.picker
+- Interactive file and buffer pickers — fuzzy picker via snacks.picker when installed, built-in `vim.ui.select` fallback otherwise
 - Built-in terminal adapter (default): bracketed-pastes into your agent's in-Neovim terminal job, its tmux pane, or a freshly spawned split — clipboard/callback and opt-in sidekick adapters also included
 - Reusable prompt templates
 
 ## Requirements
 
 - Neovim >= 0.10
-- [folke/snacks.nvim](https://github.com/folke/snacks.nvim) — optional, picker backend (everything else works without it)
+- [folke/snacks.nvim](https://github.com/folke/snacks.nvim) — optional, picker backend (adds fuzzy filtering and multi-select; the picker falls back to built-in `vim.ui.select` without it)
 - tmux — optional, only for sending to an agent running in a tmux pane outside Neovim
 - [folke/sidekick.nvim](https://github.com/folke/sidekick.nvim) — optional, only for the opt-in sidekick adapter
 
@@ -39,9 +39,6 @@ Using [lazy.nvim](https://github.com/folke/lazy.nvim):
         command = "opencode", -- or "claude", "codex"; omit to use any single terminal job
       },
     },
-  },
-  dependencies = {
-    "folke/snacks.nvim",
   },
 }
 ```
@@ -139,6 +136,8 @@ When `<Tab>` is pressed after a token that accepts input, an interactive picker 
 | `#diff:buffer:<Tab>` | Buffer picker | `#file:path/to/buffer`                       |
 
 Multi-select in the file picker produces separate tokens: `#file:a.lua #file:b.lua`.
+
+With [folke/snacks.nvim](https://github.com/folke/snacks.nvim) installed, the picker is its fuzzy picker (with multi-select). Without it, briefing falls back to the built-in `vim.ui.select` list — single-select, filtered only as far as your `vim.ui.select` provider allows — so the picker works with no picker plugin installed. The fallback lists files only (the snacks file picker also lists files); type a folder path manually for `@<folder>`.
 
 ## Templates
 

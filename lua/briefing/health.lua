@@ -1,9 +1,11 @@
 ---`:checkhealth briefing` — report the versions and pieces briefing
 ---uses. Only Neovim itself is required: the floating window, context
 ---resolution, and the default terminal adapter work without snacks.nvim
----(the `<Tab>` picker needs it), sidekick.nvim (only the opt-in sidekick
----adapter needs it), tmux (only the terminal adapter's pane transport
----needs it), and git (only `#diff` needs it).
+---(the `<Tab>` picker falls back to a builtin `vim.ui.select` list
+---without it; snacks adds fuzzy filtering and multi-select),
+---sidekick.nvim (only the opt-in sidekick adapter needs it), tmux
+---(only the terminal adapter's pane transport needs it), and git
+---(only `#diff` and the fallback file listing need it).
 local M = {}
 
 local MIN_NVIM = "0.10"
@@ -38,10 +40,10 @@ local function snacks_check(out)
   out.start("snacks.nvim (picker)")
   local ok, snacks = pcall(require, "snacks")
   if ok and snacks.picker then
-    out.ok("snacks.nvim found; the <Tab> picker is available")
+    out.ok("snacks.nvim found; the <Tab> picker has fuzzy filtering and multi-select")
   else
-    out.warn("snacks.nvim not found; the <Tab> picker is unavailable", {
-      "Install folke/snacks.nvim to enable the picker; everything else works without it.",
+    out.info("snacks.nvim not found; the <Tab> picker uses the builtin vim.ui.select fallback (single-select)", {
+      "Install folke/snacks.nvim for fuzzy filtering and multi-select in the picker; everything else works without it.",
     })
   end
 end
