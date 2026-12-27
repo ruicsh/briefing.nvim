@@ -43,6 +43,50 @@ local function precreate_session(tool)
   return true
 end
 
+--- Send `text` to the session in a State.with() callback state on the
+--- next tick, mirroring sidekick.cli.send() but on the exact session
+--- just attached, so a multi-session pick is not resolved a second
+--- time. The scheduled step also re-focuses the terminal: the caller
+--- closes the briefing window first, which would otherwise steal
+--- focus back to the previous window.
+---@param state table  sidekick.cli.State from a State.with() callback
+---@param text table   sidekick.Text[]
+---@param submit? boolean
+---@return boolean queued
+local function send_to_state(state, text, submit)
+  if not (state and state.session and state.tool and state.tool.format) then
+    return false
+  end
+  vim.schedule(function()
+    local msg = state.tool:format(text)
+    state.session:send(msg .. "\n")
+    if submit then
+      state.session:submit()
+    end
+    local terminal = state.terminal
+    if terminal then
+      terminal:focus()
+    end
+  end)
+  return true
+end
+
+--- Close the briefing window captured at send() time, if it is still
+--- the current tab's briefing window. State.with() is async (tool
+--- picker, scheduled callbacks), so the briefing window must stay
+--- open until its callback fires — an immediate close() steals focus
+--- back and cancels the picker before anything is sent. Comparing
+--- the captured winid keeps a late callback from closing a briefing
+--- window reopened (or opened in another tab) meanwhile; if the
+--- picker is cancelled the callback never fires and the window,
+--- draft included, simply stays open.
+---@param winid integer|nil
+local function close_captured_briefing(winid)
+  if winid and vim.t.briefing_winid == winid then
+    require("briefing.ui").close()
+  end
+end
+
 --- Translate a single briefing token to its sidekick-ready string.
 --- Returns nil when the token should be self-resolved inline instead.
 ---@param token briefing.Token
@@ -144,23 +188,26 @@ function M.send(raw_text, tokens, prev_winid)
     return false
   end
   local tool = sidekick_cfg.tool
+  local briefing_winid = vim.t.briefing_winid
 
   local ok_state, State = pcall(require, "sidekick.cli.state")
 
   if ok_state and tool then
     if has_local_session(tool) then
-      -- A local session is already running. Use State.with() to attach
-      -- and show it, then send inside the callback.
+      -- A local session is already running. Attach and show it, then
+      -- send from the callback.
       dlog("taking State.with() chaining path")
-      State.with(function()
-        sidekick_cli.send({ text = text, name = tool, submit = sidekick_cfg.submit })
+      State.with(function(state)
+        if send_to_state(state, text, sidekick_cfg.submit) then
+          close_captured_briefing(briefing_winid)
+        end
       end, {
         attach = true,
         filter = { name = tool, started = true, external = false },
         show = true,
         focus = false,
       })
-      return true
+      return false
     end
 
     -- No local session is running. Pre-create one and send directly.
@@ -168,6 +215,21 @@ function M.send(raw_text, tokens, prev_winid)
       sidekick_cli.send({ text = text, name = tool, submit = sidekick_cfg.submit })
       return true
     end
+  end
+
+  if ok_state and not tool then
+    -- No tool configured. Let the user pick or attach a session, then
+    -- send from the callback.
+    State.with(function(state)
+      if send_to_state(state, text, sidekick_cfg.submit) then
+        close_captured_briefing(briefing_winid)
+      end
+    end, {
+      attach = true,
+      filter = {},
+      show = true,
+    })
+    return false
   end
 
   -- Fallback: send directly

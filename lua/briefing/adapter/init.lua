@@ -41,7 +41,7 @@ end
 ---@param raw_text string   the prompt as typed by the user
 ---@param tokens briefing.Token[]  parsed tokens from context.parse()
 ---@param prev_winid? integer  window handle active before briefing opened
----@return boolean ok  false when the adapter reported failure (window stays open)
+---@return boolean ok  false when the adapter reported failure, or handed off asynchronously and closes the window itself on completion (window stays open for now)
 function M.send(raw_text, tokens, prev_winid)
   return M.get().send(raw_text, tokens, prev_winid) ~= false
 end

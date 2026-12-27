@@ -361,6 +361,137 @@ return function(h)
       test_case()
     end
 
+    -- does not close the window until the sidekick State.with() callback fires
+    do
+      local test_case = function()
+        reset()
+        set_buffer_text({ "hello" })
+        config.setup({ adapter = { name = "sidekick" } })
+        stub_sidekick_text()
+
+        local cli_send_called = false
+        package.preload["sidekick.cli"] = function()
+          return {
+            send = function()
+              cli_send_called = true
+            end,
+          }
+        end
+        package.loaded["sidekick.cli"] = nil
+        local recorded = {}
+        local fake_state = {
+          tool = {
+            name = "opencode",
+            format = function(_, text)
+              return text_to_string(text)
+            end,
+          },
+          session = {
+            send = function(_, msg)
+              recorded.msg = msg
+            end,
+            submit = function()
+              recorded.submitted = true
+            end,
+          },
+        }
+        ---@type fun(state: table)|nil
+        local with_cb = nil
+        package.preload["sidekick.cli.state"] = function()
+          return {
+            get = function()
+              return {}
+            end,
+            with = function(cb)
+              with_cb = cb
+              -- do NOT invoke cb — real State.with() waits for the tool
+              -- picker (or attach) before calling it
+            end,
+          }
+        end
+        package.loaded["sidekick.cli.state"] = nil
+
+        briefing.send()
+
+        local winid = vim.t.briefing_winid
+        check(winid ~= nil, "does not close the window until the sidekick State.with() callback fires")
+        assert(winid)
+        eq(
+          vim.api.nvim_win_is_valid(winid),
+          true,
+          "does not close the window until the sidekick State.with() callback fires"
+        )
+        eq(cli_send_called, false, "does not close the window until the sidekick State.with() callback fires")
+
+        local orig_schedule = vim.schedule
+        vim.schedule = function(fn)
+          fn()
+        end
+        assert(with_cb)
+        with_cb(fake_state)
+        vim.schedule = orig_schedule
+
+        local msg = recorded.msg
+        local submitted = recorded.submitted
+        eq(msg, "hello\n", "does not close the window until the sidekick State.with() callback fires")
+        eq(submitted, true, "does not close the window until the sidekick State.with() callback fires")
+        eq(cli_send_called, false, "does not close the window until the sidekick State.with() callback fires")
+        eq(vim.t.briefing_winid, nil, "does not close the window until the sidekick State.with() callback fires")
+        reset()
+      end
+      test_case()
+    end
+
+    -- stays open with its draft when the sidekick tool picker is cancelled
+    do
+      local test_case = function()
+        reset()
+        set_buffer_text({ "keep this draft" })
+        config.setup({ adapter = { name = "sidekick" } })
+        stub_sidekick_text()
+
+        local cli_send_called = false
+        package.preload["sidekick.cli"] = function()
+          return {
+            send = function()
+              cli_send_called = true
+            end,
+          }
+        end
+        package.loaded["sidekick.cli"] = nil
+        package.preload["sidekick.cli.state"] = function()
+          return {
+            get = function()
+              return {}
+            end,
+            with = function()
+              -- Picker cancelled: real State.with() never invokes the callback.
+            end,
+          }
+        end
+        package.loaded["sidekick.cli.state"] = nil
+
+        briefing.send()
+
+        local winid = vim.t.briefing_winid
+        check(winid ~= nil, "stays open with its draft when the sidekick tool picker is cancelled")
+        assert(winid)
+        eq(
+          vim.api.nvim_win_is_valid(winid),
+          true,
+          "stays open with its draft when the sidekick tool picker is cancelled"
+        )
+        eq(
+          require("briefing.ui").get_text(),
+          "keep this draft",
+          "stays open with its draft when the sidekick tool picker is cancelled"
+        )
+        eq(cli_send_called, false, "stays open with its draft when the sidekick tool picker is cancelled")
+        reset()
+      end
+      test_case()
+    end
+
     -- does NOT close the window when the buffer is empty
     do
       local test_case = function()

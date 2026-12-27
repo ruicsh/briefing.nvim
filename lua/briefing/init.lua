@@ -35,7 +35,9 @@ end
 
 --- Send the current buffer contents to the configured adapter, then close the window.
 --- Context tokens (e.g. `#buffer`) are resolved or translated before sending.
---- The window stays open when sending fails.
+--- The window stays open when sending fails. An adapter that completes
+--- asynchronously (sidekick's tool picker) returns false and closes the
+--- window itself once its send actually happens.
 function M.send()
   local ui = require("briefing.ui")
   local text = ui.get_text()

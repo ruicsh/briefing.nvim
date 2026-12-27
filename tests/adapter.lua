@@ -71,6 +71,34 @@ return function(h)
     return table.concat(lines, "\n")
   end
 
+  -- Fake sidekick.cli.State for State.with() callbacks: format reuses
+  -- text_to_string; send/submit/focus record into `recorded`.
+  ---@param recorded table
+  ---@return table
+  local function fake_state(recorded)
+    return {
+      tool = {
+        name = "opencode",
+        format = function(_, text)
+          return text_to_string(text)
+        end,
+      },
+      session = {
+        send = function(_, msg)
+          recorded.msg = msg
+        end,
+        submit = function()
+          recorded.submitted = true
+        end,
+      },
+      terminal = {
+        focus = function()
+          recorded.focused = true
+        end,
+      },
+    }
+  end
+
   -- ---------------------------------------------------------------------------
   -- adapter.get() — factory dispatch
   -- ---------------------------------------------------------------------------
@@ -644,8 +672,9 @@ return function(h)
 
         config.setup({ adapter = { sidekick = { tool = "opencode" } } })
 
-        sidekick_adapter.send("prompt", no_tokens, nil)
+        local result = sidekick_adapter.send("prompt", no_tokens, nil)
 
+        eq(result, false, "returns false so briefing stays open until the State.with() callback fires")
         eq(with_called, true, "calls State.with() to attach-and-send when a running session exists")
         assert(with_opts)
         eq(with_opts.filter.name, "opencode", "calls State.with() to attach-and-send when a running session exists")
@@ -659,48 +688,60 @@ return function(h)
       test_case()
     end
 
-    -- State.with() callback calls sidekick_cli.send() with the translated prompt as text
+    -- State.with() callback sends to its session and closes the briefing window
     do
       local test_case = function()
         reset()
         stub_sidekick_text()
         sidekick_adapter = require("briefing.adapter.sidekick")
+        local recorded = {}
         ---@type table|nil
-        local sent_opts = nil
+        local cli_sent_opts = nil
         package.preload["sidekick.cli.state"] = function()
           return {
             get = function()
               return { { tool = { name = "opencode" }, session = { id = "s1" } } }
             end,
             with = function(cb, _opts)
-              cb() -- invoke synchronously to simulate attach completing
+              cb(fake_state(recorded)) -- invoke synchronously to simulate attach completing
             end,
           }
         end
         package.preload["sidekick.cli"] = function()
           return {
             send = function(opts)
-              sent_opts = opts
+              cli_sent_opts = opts
             end,
           }
         end
+        local close_called = false
+        local orig_ui = package.loaded["briefing.ui"]
+        package.loaded["briefing.ui"] = {
+          close = function()
+            close_called = true
+          end,
+        }
+        local orig_schedule = vim.schedule
+        vim.schedule = function(fn)
+          fn()
+        end
+        vim.t.briefing_winid = 4242
 
         config.setup({ adapter = { sidekick = { tool = "opencode" } } })
 
         sidekick_adapter.send("my prompt", no_tokens, nil)
 
-        check(sent_opts ~= nil, "State.with() callback calls sidekick_cli.send() with the translated prompt as text")
-        assert(sent_opts)
-        eq(
-          text_to_string(sent_opts.text),
-          "my prompt",
-          "State.with() callback calls sidekick_cli.send() with the translated prompt as text"
-        )
-        eq(
-          sent_opts.name,
-          "opencode",
-          "State.with() callback calls sidekick_cli.send() with the translated prompt as text"
-        )
+        vim.schedule = orig_schedule
+        package.loaded["briefing.ui"] = orig_ui
+        vim.t.briefing_winid = nil
+        local msg = recorded.msg
+        local submitted = recorded.submitted
+        local focused = recorded.focused
+        eq(msg, "my prompt\n", "State.with() callback sends to its session and closes the briefing window")
+        eq(submitted, true, "State.with() callback sends to its session and closes the briefing window")
+        eq(focused, true, "State.with() callback sends to its session and closes the briefing window")
+        eq(cli_sent_opts, nil, "State.with() callback sends to its session and closes the briefing window")
+        eq(close_called, true, "State.with() callback sends to its session and closes the briefing window")
         reset()
       end
       test_case()
@@ -856,21 +897,107 @@ return function(h)
       test_case()
     end
 
-    -- falls back to sidekick_cli.send() directly when no tool is configured
+    -- uses State.with() and defers the close when no tool is configured
+    do
+      local test_case = function()
+        reset()
+        stub_sidekick_text()
+        sidekick_adapter = require("briefing.adapter.sidekick")
+        local recorded = {}
+        local cli_send_called = false
+        ---@type fun(state: table|nil)|nil
+        local with_cb = nil
+        ---@type table|nil
+        local with_opts = nil
+        package.preload["sidekick.cli.state"] = function()
+          return {
+            get = function()
+              return {}
+            end,
+            with = function(cb, opts)
+              with_cb = cb
+              with_opts = opts
+              -- do NOT invoke cb — real State.with() resolves the tool
+              -- picker asynchronously before calling it
+            end,
+          }
+        end
+        package.preload["sidekick.cli"] = function()
+          return {
+            send = function()
+              cli_send_called = true
+            end,
+          }
+        end
+        local close_called = false
+        local stub_ui = {
+          close = function()
+            close_called = true
+          end,
+        }
+        local orig_ui = package.loaded["briefing.ui"]
+        package.loaded["briefing.ui"] = stub_ui
+        vim.t.briefing_winid = 4242
+
+        config.setup({ adapter = { sidekick = {} } })
+
+        local result = sidekick_adapter.send("prompt", no_tokens, nil)
+
+        local captured_cb = with_cb
+        local captured_opts = with_opts
+        local close_before_cb = close_called
+        package.loaded["briefing.ui"] = orig_ui
+        vim.t.briefing_winid = nil
+        eq(result, false, "uses State.with() and defers the close when no tool is configured")
+        check(captured_cb ~= nil, "uses State.with() and defers the close when no tool is configured")
+        assert(captured_opts)
+        eq(captured_opts.attach, true, "uses State.with() and defers the close when no tool is configured")
+        eq(captured_opts.show, true, "uses State.with() and defers the close when no tool is configured")
+        eq(recorded.msg, nil, "uses State.with() and defers the close when no tool is configured")
+        eq(cli_send_called, false, "uses State.with() and defers the close when no tool is configured")
+        eq(close_before_cb, false, "uses State.with() and defers the close when no tool is configured")
+
+        -- Simulate the user picking a tool in the picker.
+        package.loaded["briefing.ui"] = stub_ui
+        vim.t.briefing_winid = 4242
+        local orig_schedule = vim.schedule
+        vim.schedule = function(fn)
+          fn()
+        end
+        assert(captured_cb)
+        captured_cb(fake_state(recorded))
+        vim.schedule = orig_schedule
+        package.loaded["briefing.ui"] = orig_ui
+        vim.t.briefing_winid = nil
+        local msg = recorded.msg
+        local submitted = recorded.submitted
+        local focused = recorded.focused
+        eq(msg, "prompt\n", "uses State.with() and defers the close when no tool is configured")
+        eq(submitted, true, "uses State.with() and defers the close when no tool is configured")
+        eq(focused, true, "uses State.with() and defers the close when no tool is configured")
+        eq(cli_send_called, false, "uses State.with() and defers the close when no tool is configured")
+        eq(close_called, true, "uses State.with() and defers the close when no tool is configured")
+        reset()
+      end
+      test_case()
+    end
+
+    -- does not send or close when the State.with() callback has no state
     do
       local test_case = function()
         reset()
         stub_sidekick_text()
         sidekick_adapter = require("briefing.adapter.sidekick")
         local send_called = false
-        local with_called = false
+        ---@type fun(state: table|nil)|nil
+        local with_cb = nil
         package.preload["sidekick.cli.state"] = function()
           return {
             get = function()
-              return { { tool = { name = "opencode" }, session = { id = "s1" } } }
+              return {}
             end,
-            with = function()
-              with_called = true
+            with = function(cb)
+              with_cb = cb
             end,
           }
         end
@@ -881,13 +1008,112 @@ return function(h)
             end,
           }
         end
+        local close_called = false
+        local orig_ui = package.loaded["briefing.ui"]
+        package.loaded["briefing.ui"] = {
+          close = function()
+            close_called = true
+          end,
+        }
+        vim.t.briefing_winid = 4242
 
         config.setup({ adapter = { sidekick = {} } })
 
         sidekick_adapter.send("prompt", no_tokens, nil)
+        assert(with_cb)
+        with_cb(nil)
 
-        eq(with_called, false, "falls back to sidekick_cli.send() directly when no tool is configured")
-        eq(send_called, true, "falls back to sidekick_cli.send() directly when no tool is configured")
+        package.loaded["briefing.ui"] = orig_ui
+        vim.t.briefing_winid = nil
+        eq(send_called, false, "does not send or close when the State.with() callback has no state")
+        eq(close_called, false, "does not send or close when the State.with() callback has no state")
+        reset()
+      end
+      test_case()
+    end
+
+    -- does not close a briefing window reopened while the picker was open
+    do
+      local test_case = function()
+        reset()
+        stub_sidekick_text()
+        sidekick_adapter = require("briefing.adapter.sidekick")
+        local recorded = {}
+        ---@type fun(state: table|nil)|nil
+        local with_cb = nil
+        package.preload["sidekick.cli.state"] = function()
+          return {
+            get = function()
+              return {}
+            end,
+            with = function(cb)
+              with_cb = cb
+            end,
+          }
+        end
+        package.preload["sidekick.cli"] = function()
+          return { send = function() end }
+        end
+        local close_called = false
+        local orig_ui = package.loaded["briefing.ui"]
+        package.loaded["briefing.ui"] = {
+          close = function()
+            close_called = true
+          end,
+        }
+        vim.t.briefing_winid = 4242
+
+        config.setup({ adapter = { sidekick = {} } })
+
+        sidekick_adapter.send("prompt", no_tokens, nil)
+        -- Briefing was reopened meanwhile: a different window now holds the slot.
+        vim.t.briefing_winid = 9999
+        local orig_schedule = vim.schedule
+        vim.schedule = function(fn)
+          fn()
+        end
+        assert(with_cb)
+        with_cb(fake_state(recorded))
+        vim.schedule = orig_schedule
+        package.loaded["briefing.ui"] = orig_ui
+        vim.t.briefing_winid = nil
+        local msg = recorded.msg
+        eq(msg, "prompt\n", "does not close a briefing window reopened while the picker was open")
+        eq(close_called, false, "does not close a briefing window reopened while the picker was open")
+        reset()
+      end
+      test_case()
+    end
+
+    -- falls back to sidekick_cli.send() directly when no tool is configured and State is unavailable
+    do
+      local test_case = function()
+        reset()
+        stub_sidekick_text()
+        sidekick_adapter = require("briefing.adapter.sidekick")
+        local send_called = false
+        package.preload["sidekick.cli"] = function()
+          return {
+            send = function()
+              send_called = true
+            end,
+          }
+        end
+
+        config.setup({ adapter = { sidekick = {} } })
+
+        local result = sidekick_adapter.send("prompt", no_tokens, nil)
+
+        eq(
+          result,
+          true,
+          "falls back to sidekick_cli.send() directly when no tool is configured and State is unavailable"
+        )
+        eq(
+          send_called,
+          true,
+          "falls back to sidekick_cli.send() directly when no tool is configured and State is unavailable"
+        )
         reset()
       end
       test_case()

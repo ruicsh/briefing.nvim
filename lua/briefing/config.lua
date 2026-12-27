@@ -83,7 +83,8 @@ local defaults = {
     sidekick = {
       --- sidekick CLI tool to target when sending the prompt.
       --- Set to a tool name (e.g. "opencode", "claude") to always send to that tool.
-      --- Default (nil): sends to whichever sidekick session is currently active.
+      --- Default (nil): sends to the active sidekick session, or opens
+      --- sidekick's tool picker when none is attached; briefing closes after you pick.
       ---@type string?
       tool = nil,
 
