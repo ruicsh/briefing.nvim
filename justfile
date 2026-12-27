@@ -32,3 +32,12 @@ format-check:
 
 # Run all checks
 check: format-check lint test
+
+# Re-recording happens in your own Neovim config. Needs vhs and a config
+# with briefing's keys mapped; see demo/demo.tape.
+
+# Re-record assets/demo.gif
+demo:
+    bash demo/setup.sh
+    vhs demo/demo.tape
+    @echo "wrote assets/demo.gif"

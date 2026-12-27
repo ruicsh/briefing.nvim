@@ -6,6 +6,8 @@ briefing.nvim is for people who run their coding agent (`opencode`, `claude`, `c
 
 No other plugin is required to send. If you already use [sidekick.nvim](https://github.com/folke/sidekick.nvim), an opt-in sidekick adapter is included.
 
+![Composing a prompt about a status filter that never reaches the request (keys shown on screen): the briefing float collects the question with a `#diff` and an `@src/db.lua` reference, closes and reopens with the draft intact, then `<C-s>` — with two agent instances running, briefing asks which should receive it, and the resolved prompt lands in the chosen acme-api instance](assets/demo.gif)
+
 ## Features
 
 - Floating markdown window tuned for writing prompts (wrap, line breaks, no code autocompletion)
